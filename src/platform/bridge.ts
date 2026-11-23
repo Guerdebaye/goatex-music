@@ -1,0 +1,276 @@
+import { extractWaveformInBrowser, renderAudioCutToWavBase64 } from '../audio/wavEncoder';
+import type {
+  ExportAudioOptions,
+  ExportAudioResult,
+  GoatexAPI,
+  InterfaceMode,
+  LyricsData,
+  PersistedData,
+  Track,
+  WaveformData,
+} from '../types/audio';
+
+interface AndroidNativeBridge {
+  loadData: () => string;
+  saveData: (json: string) => boolean;
+  getDefaultExportDir: () => string;
+  scanDeviceAudio: (callbackId: string) => void;
+  pickAudioFiles: (callbackId: string) => void;
+  saveExportedClip: (fileName: string, base64Wav: string, title: string) => string;
+  getTrackLyrics: (filePath: string) => string;
+  setStatusBarTheme: (isDark: boolean) => void;
+  showToast: (msg: string) => void;
+}
+
+declare global {
+  interface Window {
+    GoatexAndroid?: AndroidNativeBridge;
+    __goatexNativeCallback?: (callbackId: string, jsonPayload: string) => void;
+    __goatexHandleBack?: () => boolean;
+  }
+}
+
+const pendingAndroidCallbacks = new Map<string, (payload: string) => void>();
+const exportProgressListeners = new Set<(pct: number) => void>();
+
+window.__goatexNativeCallback = (callbackId: string, jsonPayload: string) => {
+  const resolver = pendingAndroidCallbacks.get(callbackId);
+  if (resolver) {
+    pendingAndroidCallbacks.delete(callbackId);
+    resolver(jsonPayload);
+  }
+};
+
+function callAndroidAsync<T>(invoker: (cbId: string) => void, fallback: T): Promise<T> {
+  return new Promise((resolve) => {
+    const cbId = `cb_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+    pendingAndroidCallbacks.set(cbId, (payload) => {
+      try {
+        resolve(JSON.parse(payload) as T);
+      } catch {
+        resolve(fallback);
+      }
+    });
+    try {
+      invoker(cbId);
+    } catch {
+      pendingAndroidCallbacks.delete(cbId);
+      resolve(fallback);
+    }
+  });
+}
+
+function defaultData(): PersistedData {
+  return {
+    tracks: [],
+    playlists: [],
+    ghostClips: [],
+    markers: [],
+    customModes: [],
+    clipsExportDir: 'Music/GOATEX Clips',
+    volume: 0.85,
+    activeModeId: 'studio-flat',
+    captureLookbackSec: 15,
+    lastTrackId: null,
+    theme: 'dark',
+    recentTrackIds: [],
+    totalListenSeconds: 0,
+    userName: 'Auditeur GOATEX',
+  };
+}
+
+export function isAndroidApp(): boolean {
+  return typeof window !== 'undefined' && Boolean(window.GoatexAndroid);
+}
+
+export function isDesktopElectron(): boolean {
+  return typeof window !== 'undefined' && Boolean(window.goatex);
+}
+
+export function syncAndroidStatusBar(resolvedTheme: 'dark' | 'light'): void {
+  try {
+    window.GoatexAndroid?.setStatusBarTheme(resolvedTheme === 'dark');
+  } catch {
+    // Ignore
+  }
+}
+
+const androidApi: GoatexAPI = {
+  loadData: async () => {
+    try {
+      const raw = window.GoatexAndroid?.loadData();
+      if (!raw) return defaultData();
+      const parsed = JSON.parse(raw) as Partial<PersistedData>;
+      return { ...defaultData(), ...parsed };
+    } catch {
+      return defaultData();
+    }
+  },
+  saveData: async (data: PersistedData) => {
+    try {
+      return Boolean(window.GoatexAndroid?.saveData(JSON.stringify(data)));
+    } catch {
+      return false;
+    }
+  },
+  importFiles: async () => {
+    return callAndroidAsync<Track[]>((cbId) => window.GoatexAndroid?.pickAudioFiles(cbId), []);
+  },
+  importFolder: async () => {
+    // On Android, "Dossier / Scanner" scans all local music via MediaStore
+    return callAndroidAsync<Track[]>((cbId) => window.GoatexAndroid?.scanDeviceAudio(cbId), []);
+  },
+  importPaths: async () => [],
+  chooseExportDir: async () => null,
+  getDefaultExportDir: async () =>
+    window.GoatexAndroid?.getDefaultExportDir() || 'Music/GOATEX Clips',
+  getPlayableUrl: async (filePath: string) => {
+    return `https://goatex.local/audio?uri=${encodeURIComponent(filePath)}`;
+  },
+  extractWaveformPeaks: async (filePath: string, buckets?: number): Promise<WaveformData | null> => {
+    const url = `https://goatex.local/audio?uri=${encodeURIComponent(filePath)}`;
+    return extractWaveformInBrowser(url, buckets ?? 720);
+  },
+  getTrackLyrics: async (filePath: string): Promise<LyricsData> => {
+    try {
+      const raw = window.GoatexAndroid?.getTrackLyrics(filePath);
+      if (raw) return JSON.parse(raw) as LyricsData;
+    } catch {
+      // Ignore
+    }
+    return { synced: false, source: 'none', lines: [] };
+  },
+  exportAudioClip: async (options: ExportAudioOptions): Promise<ExportAudioResult> => {
+    try {
+      const sourceUrl = `https://goatex.local/audio?uri=${encodeURIComponent(options.sourcePath)}`;
+      const rendered = await renderAudioCutToWavBase64({
+        sourceUrl,
+        start: options.start,
+        end: options.end,
+        fadeInSec: options.fadeInSec,
+        fadeOutSec: options.fadeOutSec,
+        bakeSpeed: options.bakeSpeed,
+        speed: options.speed,
+        onProgress: (pct) => {
+          exportProgressListeners.forEach((fn) => fn(pct));
+        },
+      });
+
+      const raw = window.GoatexAndroid?.saveExportedClip(
+        options.fileName,
+        rendered.base64,
+        options.fileName
+      );
+      exportProgressListeners.forEach((fn) => fn(100));
+      if (!raw) return { success: false, error: 'Écriture sur le stockage Android échouée.' };
+      const parsed = JSON.parse(raw) as ExportAudioResult;
+      return parsed;
+    } catch (err) {
+      return {
+        success: false,
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
+  },
+  revealInFolder: async () => {
+    window.GoatexAndroid?.showToast('Clips enregistrés dans Music/GOATEX Clips');
+  },
+  setWindowMode: async (_mode: InterfaceMode) => {},
+  windowMinimize: () => {},
+  windowToggleMaximize: () => {},
+  windowClose: () => {},
+  onGlobalCapture: () => () => {},
+  onGlobalPlayPause: () => () => {},
+  onExportProgress: (callback: (percent: number) => void) => {
+    exportProgressListeners.add(callback);
+    return () => {
+      exportProgressListeners.delete(callback);
+    };
+  },
+  getPathForFile: () => '',
+};
+
+const fallbackWebApi: GoatexAPI = {
+  loadData: async () => {
+    try {
+      const raw = localStorage.getItem('goatex-music-db');
+      return raw ? { ...defaultData(), ...(JSON.parse(raw) as Partial<PersistedData>) } : defaultData();
+    } catch {
+      return defaultData();
+    }
+  },
+  saveData: async (data: PersistedData) => {
+    try {
+      localStorage.setItem('goatex-music-db', JSON.stringify(data));
+      return true;
+    } catch {
+      return false;
+    }
+  },
+  importFiles: async () => [],
+  importFolder: async () => [],
+  importPaths: async () => [],
+  chooseExportDir: async () => null,
+  getDefaultExportDir: async () => 'Music/GOATEX Clips',
+  getPlayableUrl: async (fp: string) => fp,
+  extractWaveformPeaks: async () => null,
+  getTrackLyrics: async () => ({ synced: false, source: 'none', lines: [] }),
+  exportAudioClip: async () => ({ success: false, error: 'Non disponible en mode navigateur.' }),
+  revealInFolder: async () => {},
+  setWindowMode: async () => {},
+  windowMinimize: () => {},
+  windowToggleMaximize: () => {},
+  windowClose: () => {},
+  onGlobalCapture: () => () => {},
+  onGlobalPlayPause: () => () => {},
+  onExportProgress: () => () => {},
+  getPathForFile: () => '',
+};
+
+export function getPlatform(): GoatexAPI {
+  if (typeof window !== 'undefined') {
+    if (window.goatex) return window.goatex;
+    if (window.GoatexAndroid) return androidApi;
+  }
+  return fallbackWebApi;
+}
+
+/**
+ * Syncs MediaSession metadata so Android lockscreen, notification shade & Bluetooth headsets
+ * show track artwork/title and control Play/Pause/Prev/Next/Seek natively.
+ */
+export function updateMediaSessionMetadata(
+  track: Track | null,
+  isPlaying: boolean,
+  handlers: {
+    onPlay: () => void;
+    onPause: () => void;
+    onPrev: () => void;
+    onNext: () => void;
+    onSeek: (t: number) => void;
+  }
+): void {
+  if (typeof navigator === 'undefined' || !('mediaSession' in navigator)) return;
+  try {
+    if (track) {
+      navigator.mediaSession.metadata = new MediaMetadata({
+        title: track.title,
+        artist: track.artist,
+        album: track.album,
+        artwork: track.coverDataUrl
+          ? [{ src: track.coverDataUrl, sizes: '256x256', type: 'image/jpeg' }]
+          : [],
+      });
+    }
+    navigator.mediaSession.playbackState = isPlaying ? 'playing' : 'paused';
+    navigator.mediaSession.setActionHandler('play', handlers.onPlay);
+    navigator.mediaSession.setActionHandler('pause', handlers.onPause);
+    navigator.mediaSession.setActionHandler('previoustrack', handlers.onPrev);
+    navigator.mediaSession.setActionHandler('nexttrack', handlers.onNext);
+    navigator.mediaSession.setActionHandler('seekto', (d) => {
+      if (d.seekTime !== undefined) handlers.onSeek(d.seekTime);
+    });
+  } catch {
+    // Ignore unsupported actions
+  }
+}

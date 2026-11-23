@@ -1,0 +1,48 @@
+import { contextBridge, ipcRenderer, webUtils } from 'electron';
+import type { ExportAudioOptions, GoatexAPI, InterfaceMode, PersistedData } from '../src/types/audio';
+
+const api: GoatexAPI = {
+  loadData: () => ipcRenderer.invoke('load-data'),
+  saveData: (data: PersistedData) => ipcRenderer.invoke('save-data', data),
+  importFiles: () => ipcRenderer.invoke('import-files'),
+  importFolder: () => ipcRenderer.invoke('import-folder'),
+  importPaths: (paths: string[]) => ipcRenderer.invoke('import-paths', paths),
+  chooseExportDir: () => ipcRenderer.invoke('choose-export-dir'),
+  getDefaultExportDir: () => ipcRenderer.invoke('get-default-export-dir'),
+  getPlayableUrl: (filePath: string, needsTranscode?: boolean) =>
+    ipcRenderer.invoke('get-playable-url', filePath, needsTranscode),
+  extractWaveformPeaks: (filePath: string, buckets?: number) =>
+    ipcRenderer.invoke('extract-waveform', filePath, buckets),
+  getTrackLyrics: (filePath: string) => ipcRenderer.invoke('get-track-lyrics', filePath),
+  exportAudioClip: (options: ExportAudioOptions) => ipcRenderer.invoke('export-audio-clip', options),
+  revealInFolder: (filePath: string) => ipcRenderer.invoke('reveal-in-folder', filePath),
+  setWindowMode: (mode: InterfaceMode) => ipcRenderer.invoke('set-window-mode', mode),
+  windowMinimize: () => ipcRenderer.send('window-minimize'),
+  windowToggleMaximize: () => ipcRenderer.send('window-toggle-maximize'),
+  windowClose: () => ipcRenderer.send('window-close'),
+  onGlobalCapture: (callback: () => void) => {
+    const handler = () => callback();
+    ipcRenderer.on('global-capture', handler);
+    return () => ipcRenderer.removeListener('global-capture', handler);
+  },
+  onGlobalPlayPause: (callback: () => void) => {
+    const handler = () => callback();
+    ipcRenderer.on('global-play-pause', handler);
+    return () => ipcRenderer.removeListener('global-play-pause', handler);
+  },
+  onExportProgress: (callback: (percent: number) => void) => {
+    const handler = (_ev: Electron.IpcRendererEvent, percent: number) => callback(percent);
+    ipcRenderer.on('export-progress', handler);
+    return () => ipcRenderer.removeListener('export-progress', handler);
+  },
+  getPathForFile: (file: File) => {
+    try {
+      return webUtils.getPathForFile(file);
+    } catch {
+      return '';
+    }
+  },
+};
+
+contextBridge.exposeInMainWorld('goatex', api);
+contextBridge.exposeInMainWorld('sonicforge', api);

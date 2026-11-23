@@ -1,0 +1,21 @@
+# Dependencies
+node_modules/
+
+# Build outputs & packaged executables
+dist/
+dist-electron/
+release/
+android/build/
+
+# Signing keys & local secrets
+*.keystore
+*.jks
+*.p12
+.env
+.env.*
+
+# Logs & OS files
+*.log
+npm-debug.log*
+.DS_Store
+Thumbs.db

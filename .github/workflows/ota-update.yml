@@ -85,6 +85,13 @@ jobs:
           }
           with open("ota-manifest.json", "w", encoding="utf-8") as f:
               json.dump(manifest, f, indent=2, ensure_ascii=False)
+          with open("ota-notes.md", "w", encoding="utf-8") as f:
+              f.write(
+                  f"Bundle **{bundle_version}**\n\n"
+                  f"- Commit: `{short_sha}`\n"
+                  f"- Changement: {manifest['notes']}\n"
+                  f"- SHA-256: `{digest}`\n"
+              )
           print("Generated OTA manifest:", json.dumps(manifest, indent=2, ensure_ascii=False))
           PY
 
@@ -92,14 +99,12 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          NOTES=$(python3 -c 'import json; m=json.load(open("ota-manifest.json")); print(f"Bundle **{m[\"bundleVersion\"]}**\n\n- Commit: `{m[\"commitSha\"][:7]}`\n- Changement: {m[\"notes\"]}\n- SHA-256: `{m[\"sha256\"]}`")')
           if gh release view ota-latest >/dev/null 2>&1; then
             gh release upload ota-latest goatex-ota-bundle.zip ota-manifest.json --clobber
-            gh release edit ota-latest --notes "$NOTES" --latest=false
+            gh release edit ota-latest --notes-file ota-notes.md --prerelease
           else
             gh release create ota-latest goatex-ota-bundle.zip ota-manifest.json \
               --title "GOATEX MUSIC — OTA Live Channel" \
-              --notes "$NOTES" \
-              --prerelease \
-              --latest=false
+              --notes-file ota-notes.md \
+              --prerelease
           fi

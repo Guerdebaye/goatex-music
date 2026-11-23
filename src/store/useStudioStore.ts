@@ -2,6 +2,7 @@ import { create } from 'zustand';
 import { audioEngine } from '../audio/AudioEngine';
 import { BUILTIN_SOUND_MODES, MARKER_COLORS } from '../audio/presets';
 import {
+  DEFAULT_UPDATE_STATUS,
   getPlatform,
   syncAndroidStatusBar,
   updateMediaSessionMetadata,
@@ -23,6 +24,7 @@ import type {
   ThemeMode,
   ToastMessage,
   Track,
+  UpdateStatus,
   WaveformData,
   WaveformMarker,
 } from '../types/audio';
@@ -100,14 +102,18 @@ interface StudioState {
   workingMode: SoundMode;
   dspBypass: boolean;
 
-  // Notifications
+  // Notifications & Auto-Update
   toasts: ToastMessage[];
+  updateStatus: UpdateStatus;
 
   // Actions
   init: () => Promise<void>;
   persist: () => void;
   addToast: (toast: Omit<ToastMessage, 'id'>) => void;
   dismissToast: (id: string) => void;
+  checkForUpdates: (silent?: boolean) => Promise<void>;
+  applyUpdate: () => Promise<void>;
+  rollbackOta: () => Promise<void>;
 
   // Navigation
   currentNav: () => NavEntry;
@@ -308,6 +314,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   dspBypass: false,
 
   toasts: [],
+  updateStatus: DEFAULT_UPDATE_STATUS,
 
   init: async () => {
     if (get().initialized) return;
@@ -388,6 +395,15 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       }
     });
 
+    // Subscribe to OTA & Native auto-updater events
+    getPlatform().onUpdateStatus((status) => {
+      set({ updateStatus: status });
+    });
+    void getPlatform()
+      .getUpdateStatus()
+      .then((status) => set({ updateStatus: status }))
+      .catch(() => {});
+
     const data = await getPlatform().loadData();
     const activeMode = findModeById(data.customModes || [], data.activeModeId || 'studio-flat');
     const theme = data.theme || 'dark';
@@ -462,6 +478,24 @@ export const useStudioStore = create<StudioState>((set, get) => ({
 
   dismissToast: (id) => {
     set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) }));
+  },
+
+  checkForUpdates: async (silent = false) => {
+    const status = await getPlatform().checkForUpdates(silent);
+    set({ updateStatus: status });
+  },
+
+  applyUpdate: async () => {
+    await getPlatform().applyUpdate();
+  },
+
+  rollbackOta: async () => {
+    await getPlatform().rollbackOta();
+    get().addToast({
+      title: 'Version intégrée restaurée',
+      detail: 'GOATEX MUSIC recharge le bundle d’origine.',
+      tone: 'info',
+    });
   },
 
   // Navigation stack

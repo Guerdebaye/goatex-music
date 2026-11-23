@@ -19,6 +19,8 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
+import android.os.Handler;
+import android.os.Looper;
 import android.provider.MediaStore;
 import android.provider.OpenableColumns;
 import android.util.Base64;
@@ -49,6 +51,8 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.ArrayList;
@@ -58,8 +62,11 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipInputStream;
 
 /**
  * GOATEX MUSIC — Native Android Offline Shell
@@ -68,14 +75,23 @@ import java.util.regex.Pattern;
 public class MainActivity extends Activity {
 
     private static final String APP_HOST = "goatex.local";
+    private static final String APP_VERSION = "2.0.0";
+    private static final String OTA_MANIFEST_URL =
+            "https://github.com/Guerdebaye/goatex-music/releases/download/ota-latest/ota-manifest.json";
     private static final int REQ_AUDIO_PERM = 2001;
     private static final int REQ_PICK_AUDIO = 2002;
     private static final String DB_FILE_NAME = "goatex-music-db.json";
+    private static final String OTA_DIR_NAME = "ota-www";
+    private static final String OTA_META_NAME = "ota-meta.json";
+    private static final String OTA_PENDING_DIR_NAME = "ota-pending";
+    private static final String OTA_PENDING_META_NAME = "ota-pending-meta.json";
 
     private FrameLayout rootContainer;
     private WebView webView;
     private final ExecutorService executor = Executors.newCachedThreadPool();
     private final Map<String, String> uriToFilePathCache = new HashMap<>();
+    private final AtomicBoolean otaCheckInFlight = new AtomicBoolean(false);
+    private volatile String lastUpdateStatusJson = null;
 
     private String pendingScanCallbackId = null;
     private String pendingPickCallbackId = null;
@@ -126,7 +142,14 @@ public class MainActivity extends Activity {
         webView.setWebChromeClient(new WebChromeClient());
         webView.setWebViewClient(new LocalOfflineWebViewClient());
 
+        // Automatically promote any OTA update downloaded during a previous session
+        promotePendingOta();
+        lastUpdateStatusJson = buildUpdateStatusJson("idle", null, null, null, null, null);
+
         webView.loadUrl("https://" + APP_HOST + "/index.html");
+
+        // Silent background OTA check 3.5s after launch (never blocks offline usage)
+        new Handler(Looper.getMainLooper()).postDelayed(() -> checkForOtaUpdates(true), 3500);
     }
 
     @Override
@@ -692,6 +715,428 @@ public class MainActivity extends Activity {
         public void showToast(final String msg) {
             runOnUiThread(() -> Toast.makeText(MainActivity.this, msg, Toast.LENGTH_SHORT).show());
         }
+
+        @JavascriptInterface
+        public String getUpdateStatus() {
+            if (lastUpdateStatusJson != null) return lastUpdateStatusJson;
+            return buildUpdateStatusJson("idle", null, null, null, null, null);
+        }
+
+        @JavascriptInterface
+        public void checkForUpdates(final boolean silent) {
+            checkForOtaUpdates(silent);
+        }
+
+        @JavascriptInterface
+        public void applyUpdate() {
+            executor.execute(() -> {
+                promotePendingOta();
+                emitUpdateStatus("up-to-date", null, null, null, null, null);
+                runOnUiThread(() -> {
+                    if (webView != null) {
+                        webView.clearCache(true);
+                        webView.loadUrl("https://" + APP_HOST + "/index.html");
+                    }
+                });
+            });
+        }
+
+        @JavascriptInterface
+        public void rollbackOta() {
+            executor.execute(() -> {
+                clearAllOtaFiles();
+                emitUpdateStatus("idle", null, null, null, null, null);
+                runOnUiThread(() -> {
+                    if (webView != null) {
+                        webView.clearCache(true);
+                        webView.loadUrl("https://" + APP_HOST + "/index.html");
+                    }
+                });
+            });
+        }
+    }
+
+    // ==================== NATIVE OTA LIVE UPDATER (100% OFFLINE-SAFE) ====================
+
+    private File getOtaDir() {
+        return new File(getFilesDir(), OTA_DIR_NAME);
+    }
+
+    private File getOtaMetaFile() {
+        return new File(getFilesDir(), OTA_META_NAME);
+    }
+
+    private File getOtaPendingDir() {
+        return new File(getFilesDir(), OTA_PENDING_DIR_NAME);
+    }
+
+    private File getOtaPendingMetaFile() {
+        return new File(getFilesDir(), OTA_PENDING_META_NAME);
+    }
+
+    private JSONObject readMetaFrom(File metaFile, File bundleDir) {
+        try {
+            if (!metaFile.exists() || !new File(bundleDir, "index.html").exists()) return null;
+            String raw = readFileUtf8(metaFile);
+            JSONObject obj = new JSONObject(raw);
+            String bv = obj.optString("bundleVersion", "");
+            String av = obj.optString("appVersion", "");
+            if (bv.isEmpty()) return null;
+            if (!av.isEmpty() && !APP_VERSION.equals(av)) return null;
+            return obj;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private JSONObject readActiveOtaMeta() {
+        JSONObject meta = readMetaFrom(getOtaMetaFile(), getOtaDir());
+        if (meta == null && getOtaMetaFile().exists()) {
+            deleteRecursive(getOtaDir());
+            getOtaMetaFile().delete();
+        }
+        return meta;
+    }
+
+    private JSONObject readPendingOtaMeta() {
+        return readMetaFrom(getOtaPendingMetaFile(), getOtaPendingDir());
+    }
+
+    private void clearAllOtaFiles() {
+        deleteRecursive(getOtaDir());
+        getOtaMetaFile().delete();
+        deleteRecursive(getOtaPendingDir());
+        getOtaPendingMetaFile().delete();
+    }
+
+    private synchronized boolean promotePendingOta() {
+        JSONObject pending = readPendingOtaMeta();
+        if (pending == null) return false;
+        try {
+            File pendingDir = getOtaPendingDir();
+            File targetDir = getOtaDir();
+            File backupDir = new File(getFilesDir(), "ota-www-old");
+            deleteRecursive(backupDir);
+            if (targetDir.exists() && !targetDir.renameTo(backupDir)) {
+                deleteRecursive(targetDir);
+            }
+            if (!pendingDir.renameTo(targetDir)) {
+                if (backupDir.exists()) backupDir.renameTo(targetDir);
+                return false;
+            }
+            writeFileUtf8(getOtaMetaFile(), pending.toString());
+            getOtaPendingMetaFile().delete();
+            deleteRecursive(backupDir);
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private String buildUpdateStatusJson(
+            String state,
+            String kind,
+            String availableVersion,
+            String notes,
+            Integer progress,
+            String error
+    ) {
+        try {
+            JSONObject active = readActiveOtaMeta();
+            JSONObject o = new JSONObject();
+            o.put("state", state);
+            if (kind != null) o.put("kind", kind);
+            o.put("currentAppVersion", APP_VERSION);
+            o.put("currentBundleVersion", active != null
+                    ? active.optString("bundleVersion", "v" + APP_VERSION)
+                    : "v" + APP_VERSION + " (intégré)");
+            o.put("otaActive", active != null);
+            if (availableVersion != null) o.put("availableVersion", availableVersion);
+            if (notes != null) o.put("notes", notes);
+            if (progress != null) o.put("progress", progress);
+            if (error != null) o.put("error", error);
+            return o.toString();
+        } catch (Exception e) {
+            return "{\"state\":\"idle\",\"currentAppVersion\":\"" + APP_VERSION + "\",\"currentBundleVersion\":\"v" + APP_VERSION + "\",\"otaActive\":false}";
+        }
+    }
+
+    private void emitUpdateStatus(
+            String state,
+            String kind,
+            String availableVersion,
+            String notes,
+            Integer progress,
+            String error
+    ) {
+        final String json = buildUpdateStatusJson(state, kind, availableVersion, notes, progress, error);
+        lastUpdateStatusJson = json;
+        final String quoted = JSONObject.quote(json);
+        runOnUiThread(() -> {
+            if (webView != null) {
+                webView.evaluateJavascript(
+                        "window.__goatexUpdateStatus && window.__goatexUpdateStatus(" + quoted + ");",
+                        null
+                );
+            }
+        });
+    }
+
+    private static boolean isAllowedOtaUrl(String url) {
+        if (url == null) return false;
+        return url.startsWith("https://github.com/Guerdebaye/goatex-music/")
+                || url.startsWith("https://objects.githubusercontent.com/")
+                || url.startsWith("https://release-assets.githubusercontent.com/");
+    }
+
+    private static int compareSemver(String a, String b) {
+        String[] pa = a.replaceFirst("^v", "").split("\\.");
+        String[] pb = b.replaceFirst("^v", "").split("\\.");
+        for (int i = 0; i < 3; i++) {
+            int va = i < pa.length ? parseIntSafe(pa[i]) : 0;
+            int vb = i < pb.length ? parseIntSafe(pb[i]) : 0;
+            if (va != vb) return va - vb;
+        }
+        return 0;
+    }
+
+    private static int parseIntSafe(String s) {
+        try {
+            return Integer.parseInt(s.replaceAll("[^0-9].*$", ""));
+        } catch (Exception e) {
+            return 0;
+        }
+    }
+
+    private static HttpURLConnection openHttpsFollowingRedirects(String urlStr, int connectMs, int readMs) throws IOException {
+        String current = urlStr;
+        for (int hops = 0; hops < 6; hops++) {
+            if (!current.startsWith("https://")) {
+                throw new IOException("URL OTA non sécurisée (HTTPS requis)");
+            }
+            HttpURLConnection conn = (HttpURLConnection) new URL(current).openConnection();
+            conn.setInstanceFollowRedirects(false);
+            conn.setConnectTimeout(connectMs);
+            conn.setReadTimeout(readMs);
+            conn.setRequestProperty("User-Agent", "GOATEX-MUSIC-Android-Updater");
+            conn.setRequestProperty("Cache-Control", "no-cache");
+            int code = conn.getResponseCode();
+            if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
+                String loc = conn.getHeaderField("Location");
+                conn.disconnect();
+                if (loc == null || loc.isEmpty()) throw new IOException("Redirection OTA vide");
+                current = loc;
+                continue;
+            }
+            return conn;
+        }
+        throw new IOException("Trop de redirections OTA");
+    }
+
+    private void checkForOtaUpdates(final boolean silent) {
+        if (!otaCheckInFlight.compareAndSet(false, true)) return;
+        executor.execute(() -> {
+            HttpURLConnection manifestConn = null;
+            HttpURLConnection zipConn = null;
+            try {
+                if (!silent) {
+                    emitUpdateStatus("checking", null, null, null, null, null);
+                }
+
+                String manifestUrl = OTA_MANIFEST_URL + "?t=" + System.currentTimeMillis();
+                manifestConn = openHttpsFollowingRedirects(manifestUrl, 10000, 12000);
+                int status = manifestConn.getResponseCode();
+                if (status != 200) {
+                    emitUpdateStatus(silent ? "idle" : "up-to-date", null, null, null, null, null);
+                    return;
+                }
+
+                String manifestRaw = readStreamUtf8(manifestConn.getInputStream());
+                manifestConn.disconnect();
+                manifestConn = null;
+
+                JSONObject manifest = new JSONObject(manifestRaw);
+                String bundleVersion = manifest.optString("bundleVersion", "");
+                String minAppVersion = manifest.optString("minAppVersion", "");
+                String downloadUrl = manifest.optString("downloadUrl", "");
+                String expectedSha = manifest.optString("sha256", "").toLowerCase(Locale.ROOT);
+                String notes = manifest.optString("notes", "Nouvelle mise à jour GOATEX MUSIC prête.");
+
+                boolean minOk = minAppVersion.isEmpty() || compareSemver(APP_VERSION, minAppVersion) >= 0;
+                JSONObject activeMeta = readActiveOtaMeta();
+                JSONObject pendingMeta = readPendingOtaMeta();
+                String installedBundle = activeMeta != null ? activeMeta.optString("bundleVersion", "") : "";
+
+                if (minOk && pendingMeta != null && bundleVersion.equals(pendingMeta.optString("bundleVersion", ""))) {
+                    emitUpdateStatus("ready", "ota", bundleVersion, notes, 100, null);
+                    return;
+                }
+
+                if (!minOk || bundleVersion.isEmpty() || downloadUrl.isEmpty() || expectedSha.isEmpty()
+                        || !isAllowedOtaUrl(downloadUrl) || bundleVersion.equals(installedBundle)) {
+                    emitUpdateStatus(silent ? "idle" : "up-to-date", null, null, null, null, null);
+                    return;
+                }
+
+                emitUpdateStatus("downloading", "ota", bundleVersion, notes, 10, null);
+
+                zipConn = openHttpsFollowingRedirects(downloadUrl, 12000, 45000);
+                if (zipConn.getResponseCode() != 200) {
+                    throw new IOException("Téléchargement OTA échoué (" + zipConn.getResponseCode() + ")");
+                }
+
+                long total = zipConn.getContentLengthLong();
+                File tmpZip = new File(getCacheDir(), "goatex-ota-download.zip");
+                MessageDigest sha = MessageDigest.getInstance("SHA-256");
+
+                try (InputStream is = zipConn.getInputStream();
+                     FileOutputStream fos = new FileOutputStream(tmpZip)) {
+                    byte[] buf = new byte[16384];
+                    long received = 0;
+                    int lastPct = 10;
+                    int n;
+                    while ((n = is.read(buf)) > 0) {
+                        fos.write(buf, 0, n);
+                        sha.update(buf, 0, n);
+                        received += n;
+                        if (total > 0) {
+                            int pct = Math.min(88, 10 + (int) ((received * 78L) / total));
+                            if (pct >= lastPct + 6) {
+                                lastPct = pct;
+                                emitUpdateStatus("downloading", "ota", bundleVersion, notes, pct, null);
+                            }
+                        }
+                    }
+                }
+                zipConn.disconnect();
+                zipConn = null;
+
+                // Cryptographic SHA-256 verification before extraction
+                String actualSha = bytesToHex(sha.digest());
+                if (!expectedSha.equals(actualSha)) {
+                    tmpZip.delete();
+                    throw new IOException("Vérification SHA-256 de la mise à jour échouée.");
+                }
+
+                File stagingDir = new File(getFilesDir(), "ota-www-staging");
+                deleteRecursive(stagingDir);
+                extractZipSafe(tmpZip, stagingDir);
+                tmpZip.delete();
+
+                if (!new File(stagingDir, "index.html").exists()) {
+                    deleteRecursive(stagingDir);
+                    throw new IOException("Archive OTA incomplète (index.html manquant).");
+                }
+
+                File pendingDir = getOtaPendingDir();
+                deleteRecursive(pendingDir);
+                if (!stagingDir.renameTo(pendingDir)) {
+                    throw new IOException("Impossible de préparer le dossier de mise à jour.");
+                }
+
+                JSONObject newMeta = new JSONObject();
+                newMeta.put("bundleVersion", bundleVersion);
+                newMeta.put("appVersion", APP_VERSION);
+                newMeta.put("installedAt", System.currentTimeMillis());
+                newMeta.put("notes", notes);
+                writeFileUtf8(getOtaPendingMetaFile(), newMeta.toString());
+
+                emitUpdateStatus("ready", "ota", bundleVersion, notes, 100, null);
+            } catch (Exception e) {
+                if (silent) {
+                    emitUpdateStatus("idle", null, null, null, null, null);
+                } else {
+                    String msg = e.getMessage() != null ? e.getMessage() : "Erreur réseau";
+                    boolean isNet = e instanceof IOException
+                            && !msg.contains("SHA-256")
+                            && !msg.contains("ZIP")
+                            && !msg.contains("incomplète");
+                    emitUpdateStatus(
+                            isNet ? "offline" : "error",
+                            null,
+                            null,
+                            null,
+                            null,
+                            isNet ? "Aucune connexion Internet — GOATEX MUSIC reste 100 % hors ligne." : msg
+                    );
+                }
+            } finally {
+                if (manifestConn != null) manifestConn.disconnect();
+                if (zipConn != null) zipConn.disconnect();
+                otaCheckInFlight.set(false);
+            }
+        });
+    }
+
+    private static void extractZipSafe(File zipFile, File destDir) throws IOException {
+        if (!destDir.exists() && !destDir.mkdirs()) {
+            throw new IOException("Impossible de créer le dossier OTA.");
+        }
+        String canonicalDest = destDir.getCanonicalPath() + File.separator;
+        byte[] buf = new byte[16384];
+        try (ZipInputStream zis = new ZipInputStream(new FileInputStream(zipFile))) {
+            ZipEntry entry;
+            while ((entry = zis.getNextEntry()) != null) {
+                String name = entry.getName().replace('\\', '/');
+                if (name.isEmpty() || entry.isDirectory()) {
+                    zis.closeEntry();
+                    continue;
+                }
+                File outFile = new File(destDir, name);
+                String canonicalOut = outFile.getCanonicalPath();
+                if (!canonicalOut.startsWith(canonicalDest)) {
+                    throw new IOException("Chemin ZIP non autorisé : " + name);
+                }
+                File parent = outFile.getParentFile();
+                if (parent != null && !parent.exists()) parent.mkdirs();
+                try (FileOutputStream fos = new FileOutputStream(outFile)) {
+                    int len;
+                    while ((len = zis.read(buf)) > 0) {
+                        fos.write(buf, 0, len);
+                    }
+                }
+                zis.closeEntry();
+            }
+        }
+    }
+
+    private static void deleteRecursive(File f) {
+        if (f == null || !f.exists()) return;
+        if (f.isDirectory()) {
+            File[] children = f.listFiles();
+            if (children != null) {
+                for (File c : children) deleteRecursive(c);
+            }
+        }
+        f.delete();
+    }
+
+    private static String readFileUtf8(File file) throws IOException {
+        try (FileInputStream fis = new FileInputStream(file)) {
+            return readStreamUtf8(fis);
+        }
+    }
+
+    private static String readStreamUtf8(InputStream is) throws IOException {
+        ByteArrayOutputStream baos = new ByteArrayOutputStream();
+        byte[] buf = new byte[8192];
+        int n;
+        while ((n = is.read(buf)) > 0) baos.write(buf, 0, n);
+        return baos.toString("UTF-8");
+    }
+
+    private static void writeFileUtf8(File file, String content) throws IOException {
+        try (FileOutputStream fos = new FileOutputStream(file)) {
+            fos.write(content.getBytes(StandardCharsets.UTF_8));
+        }
+    }
+
+    private static String bytesToHex(byte[] bytes) {
+        StringBuilder sb = new StringBuilder(bytes.length * 2);
+        for (byte b : bytes) {
+            sb.append(String.format("%02x", b));
+        }
+        return sb.toString();
     }
 
     private static String parseLrcFileToJson(File file) throws Exception {
@@ -780,13 +1225,32 @@ public class MainActivity extends Activity {
                 return serveLocalAudio(audioUriParam, request.getRequestHeaders());
             }
 
-            // Static Web App Bundle served directly from APK assets/www/
+            // Static Web App Bundle: prefer verified OTA bundle (filesDir/ota-www) before APK assets/www/
             try {
-                String assetPath = "www" + path;
-                InputStream is = getAssets().open(assetPath);
                 Map<String, String> headers = new HashMap<>();
                 headers.put("Access-Control-Allow-Origin", "*");
                 headers.put("Cache-Control", "no-cache");
+
+                JSONObject activeOta = readActiveOtaMeta();
+                if (activeOta != null) {
+                    File otaRoot = getOtaDir();
+                    String rel = path.startsWith("/") ? path.substring(1) : path;
+                    File otaFile = new File(otaRoot, rel);
+                    String canonicalRoot = otaRoot.getCanonicalPath() + File.separator;
+                    if (otaFile.exists() && otaFile.isFile() && otaFile.getCanonicalPath().startsWith(canonicalRoot)) {
+                        return new WebResourceResponse(
+                                guessAssetMime(rel),
+                                "UTF-8",
+                                200,
+                                "OK",
+                                headers,
+                                new FileInputStream(otaFile)
+                        );
+                    }
+                }
+
+                String assetPath = "www" + path;
+                InputStream is = getAssets().open(assetPath);
                 return new WebResourceResponse(
                         guessAssetMime(assetPath),
                         "UTF-8",

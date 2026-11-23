@@ -1,0 +1,105 @@
+name: OTA Live Update (Windows & Android)
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'src/**'
+      - 'public/**'
+      - 'index.html'
+      - 'package.json'
+      - 'vite.config.ts'
+      - 'tsconfig.json'
+      - '.github/workflows/ota-update.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: goatex-ota-live
+  cancel-in-progress: true
+
+jobs:
+  publish-ota:
+    name: Build & Publish OTA Web Bundle
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install renderer dependencies
+        run: npm ci --ignore-scripts --no-audit --no-fund
+
+      - name: Build GOATEX MUSIC web bundle
+        run: npm run build:renderer
+
+      - name: Package OTA ZIP & signed SHA-256 manifest
+        env:
+          GITHUB_SHA: ${{ github.sha }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: |
+          python3 - << 'PY'
+          import datetime
+          import hashlib
+          import json
+          import os
+          import subprocess
+          import zipfile
+
+          pkg = json.load(open("package.json", "r", encoding="utf-8"))
+          app_ver = pkg.get("version", "2.0.0")
+          sha = os.environ["GITHUB_SHA"]
+          short_sha = sha[:7]
+          repo = os.environ["GITHUB_REPOSITORY"]
+          notes = subprocess.check_output(
+              ["git", "log", "-1", "--pretty=%s"], text=True
+          ).strip()
+
+          zip_path = "goatex-ota-bundle.zip"
+          dist_dir = "dist"
+          with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
+              for root, _, files in os.walk(dist_dir):
+                  for fn in sorted(files):
+                      full = os.path.join(root, fn)
+                      rel = os.path.relpath(full, dist_dir).replace("\\", "/")
+                      zf.write(full, rel)
+
+          digest = hashlib.sha256(open(zip_path, "rb").read()).hexdigest()
+          bundle_version = f"{app_ver}+{short_sha}"
+          manifest = {
+              "bundleVersion": bundle_version,
+              "minAppVersion": app_ver,
+              "commitSha": sha,
+              "builtAt": datetime.datetime.now(datetime.timezone.utc).isoformat().replace("+00:00", "Z"),
+              "notes": notes or f"Mise à jour GOATEX MUSIC {bundle_version}",
+              "sha256": digest,
+              "downloadUrl": f"https://github.com/{repo}/releases/download/ota-latest/goatex-ota-bundle.zip",
+          }
+          with open("ota-manifest.json", "w", encoding="utf-8") as f:
+              json.dump(manifest, f, indent=2, ensure_ascii=False)
+          print("Generated OTA manifest:", json.dumps(manifest, indent=2, ensure_ascii=False))
+          PY
+
+      - name: Publish OTA assets to rolling release ota-latest
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          NOTES=$(python3 -c 'import json; m=json.load(open("ota-manifest.json")); print(f"Bundle **{m[\"bundleVersion\"]}**\n\n- Commit: `{m[\"commitSha\"][:7]}`\n- Changement: {m[\"notes\"]}\n- SHA-256: `{m[\"sha256\"]}`")')
+          if gh release view ota-latest >/dev/null 2>&1; then
+            gh release upload ota-latest goatex-ota-bundle.zip ota-manifest.json --clobber
+            gh release edit ota-latest --notes "$NOTES" --latest=false
+          else
+            gh release create ota-latest goatex-ota-bundle.zip ota-manifest.json \
+              --title "GOATEX MUSIC — OTA Live Channel" \
+              --notes "$NOTES" \
+              --prerelease \
+              --latest=false
+          fi

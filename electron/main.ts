@@ -14,6 +14,14 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { Readable } from 'node:stream';
+import {
+  applyUpdate,
+  checkForUpdates,
+  getActiveIndexHtmlPath,
+  getUpdateStatus,
+  onUpdaterStatus,
+  rollbackOta,
+} from './updater';
 import type {
   ExportAudioOptions,
   ExportAudioResult,
@@ -800,7 +808,14 @@ function createMainWindow(): void {
   if (devUrl) {
     mainWindow.loadURL(devUrl);
   } else {
-    mainWindow.loadFile(path.join(__dirname, '..', 'dist', 'index.html'));
+    mainWindow.loadFile(getActiveIndexHtmlPath());
+  }
+
+  // Background silent update check (never blocks offline startup)
+  if (!devUrl) {
+    setTimeout(() => {
+      void checkForUpdates(true);
+    }, 3500);
   }
 
   mainWindow.on('closed', () => {
@@ -921,6 +936,17 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle('set-window-mode', (_ev, mode: InterfaceMode) => {
     applyWindowMode(mode);
+  });
+
+  ipcMain.handle('get-update-status', () => getUpdateStatus());
+  ipcMain.handle('check-for-updates', (_ev, silent?: boolean) => checkForUpdates(Boolean(silent)));
+  ipcMain.handle('apply-update', () => applyUpdate(mainWindow));
+  ipcMain.handle('rollback-ota', () => rollbackOta(mainWindow));
+
+  onUpdaterStatus((status) => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('update-status', status);
+    }
   });
 
   ipcMain.on('window-minimize', () => mainWindow?.minimize());

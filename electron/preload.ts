@@ -42,6 +42,16 @@ const api: GoatexAPI = {
       return '';
     }
   },
+  getUpdateStatus: () => ipcRenderer.invoke('get-update-status'),
+  checkForUpdates: (silent?: boolean) => ipcRenderer.invoke('check-for-updates', silent),
+  applyUpdate: () => ipcRenderer.invoke('apply-update'),
+  rollbackOta: () => ipcRenderer.invoke('rollback-ota'),
+  onUpdateStatus: (callback) => {
+    const handler = (_ev: Electron.IpcRendererEvent, status: import('../src/types/audio').UpdateStatus) =>
+      callback(status);
+    ipcRenderer.on('update-status', handler);
+    return () => ipcRenderer.removeListener('update-status', handler);
+  },
 };
 
 contextBridge.exposeInMainWorld('goatex', api);

@@ -7,6 +7,7 @@ import type {
   LyricsData,
   PersistedData,
   Track,
+  UpdateStatus,
   WaveformData,
 } from '../types/audio';
 
@@ -20,24 +21,46 @@ interface AndroidNativeBridge {
   getTrackLyrics: (filePath: string) => string;
   setStatusBarTheme: (isDark: boolean) => void;
   showToast: (msg: string) => void;
+  getUpdateStatus?: () => string;
+  checkForUpdates?: (silent: boolean) => void;
+  applyUpdate?: () => void;
+  rollbackOta?: () => void;
 }
 
 declare global {
   interface Window {
     GoatexAndroid?: AndroidNativeBridge;
     __goatexNativeCallback?: (callbackId: string, jsonPayload: string) => void;
+    __goatexUpdateStatus?: (jsonPayload: string) => void;
     __goatexHandleBack?: () => boolean;
   }
 }
 
 const pendingAndroidCallbacks = new Map<string, (payload: string) => void>();
 const exportProgressListeners = new Set<(pct: number) => void>();
+const updateStatusListeners = new Set<(status: UpdateStatus) => void>();
+
+export const DEFAULT_UPDATE_STATUS: UpdateStatus = {
+  state: 'idle',
+  currentAppVersion: '2.0.0',
+  currentBundleVersion: 'v2.0.0 (intégré)',
+  otaActive: false,
+};
 
 window.__goatexNativeCallback = (callbackId: string, jsonPayload: string) => {
   const resolver = pendingAndroidCallbacks.get(callbackId);
   if (resolver) {
     pendingAndroidCallbacks.delete(callbackId);
     resolver(jsonPayload);
+  }
+};
+
+window.__goatexUpdateStatus = (jsonPayload: string) => {
+  try {
+    const parsed = JSON.parse(jsonPayload) as UpdateStatus;
+    updateStatusListeners.forEach((fn) => fn(parsed));
+  } catch {
+    // Ignore malformed payload
   }
 };
 
@@ -188,6 +211,37 @@ const androidApi: GoatexAPI = {
     };
   },
   getPathForFile: () => '',
+  getUpdateStatus: async () => {
+    try {
+      const raw = window.GoatexAndroid?.getUpdateStatus?.();
+      if (raw) return JSON.parse(raw) as UpdateStatus;
+    } catch {
+      // Ignore
+    }
+    return DEFAULT_UPDATE_STATUS;
+  },
+  checkForUpdates: async (silent = false) => {
+    try {
+      window.GoatexAndroid?.checkForUpdates?.(silent);
+      const raw = window.GoatexAndroid?.getUpdateStatus?.();
+      if (raw) return JSON.parse(raw) as UpdateStatus;
+    } catch {
+      // Ignore
+    }
+    return DEFAULT_UPDATE_STATUS;
+  },
+  applyUpdate: async () => {
+    window.GoatexAndroid?.applyUpdate?.();
+  },
+  rollbackOta: async () => {
+    window.GoatexAndroid?.rollbackOta?.();
+  },
+  onUpdateStatus: (callback: (status: UpdateStatus) => void) => {
+    updateStatusListeners.add(callback);
+    return () => {
+      updateStatusListeners.delete(callback);
+    };
+  },
 };
 
 const fallbackWebApi: GoatexAPI = {
@@ -225,6 +279,11 @@ const fallbackWebApi: GoatexAPI = {
   onGlobalPlayPause: () => () => {},
   onExportProgress: () => () => {},
   getPathForFile: () => '',
+  getUpdateStatus: async () => DEFAULT_UPDATE_STATUS,
+  checkForUpdates: async () => ({ ...DEFAULT_UPDATE_STATUS, state: 'up-to-date' }),
+  applyUpdate: async () => {},
+  rollbackOta: async () => {},
+  onUpdateStatus: () => () => {},
 };
 
 export function getPlatform(): GoatexAPI {

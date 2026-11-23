@@ -12,7 +12,7 @@ await esbuild.build({
   target: 'node22',
   format: 'cjs',
   outfile: path.join(outDir, 'main.js'),
-  external: ['electron', 'ffmpeg-static'],
+  external: ['electron', 'ffmpeg-static', 'electron-updater'],
   sourcemap: false,
 });
 

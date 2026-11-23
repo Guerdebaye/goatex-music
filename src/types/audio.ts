@@ -183,6 +183,27 @@ export interface ToastMessage {
   onAction?: () => void;
 }
 
+export type UpdateStateKind =
+  | 'idle'
+  | 'checking'
+  | 'downloading'
+  | 'ready'
+  | 'up-to-date'
+  | 'offline'
+  | 'error';
+
+export interface UpdateStatus {
+  state: UpdateStateKind;
+  kind?: 'ota' | 'native';
+  currentAppVersion: string;
+  currentBundleVersion: string;
+  availableVersion?: string;
+  notes?: string;
+  progress?: number;
+  otaActive?: boolean;
+  error?: string;
+}
+
 export interface GoatexAPI {
   loadData: () => Promise<PersistedData>;
   saveData: (data: PersistedData) => Promise<boolean>;
@@ -204,6 +225,11 @@ export interface GoatexAPI {
   onGlobalPlayPause: (callback: () => void) => () => void;
   onExportProgress: (callback: (percent: number) => void) => () => void;
   getPathForFile: (file: File) => string;
+  getUpdateStatus: () => Promise<UpdateStatus>;
+  checkForUpdates: (silent?: boolean) => Promise<UpdateStatus>;
+  applyUpdate: () => Promise<void>;
+  rollbackOta: () => Promise<void>;
+  onUpdateStatus: (callback: (status: UpdateStatus) => void) => () => void;
 }
 
 declare global {

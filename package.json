@@ -18,6 +18,7 @@
     "dist:android": "npm run build:renderer && python scripts/build-android-apk.py"
   },
   "dependencies": {
+    "electron-updater": "^6.8.11",
     "ffmpeg-static": "^5.2.0"
   },
   "devDependencies": {
@@ -48,6 +49,13 @@
   "build": {
     "appId": "com.goatex.music",
     "productName": "GOATEX MUSIC",
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "Guerdebaye",
+        "repo": "goatex-music"
+      }
+    ],
     "directories": {
       "output": "release",
       "buildResources": "build"

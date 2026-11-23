@@ -1,3 +1,4 @@
+import json
 import math
 import os
 import shutil
@@ -7,6 +8,7 @@ import sys
 import zipfile
 import zlib
 
+IS_WIN = os.name == "nt"
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 ANDROID_DIR = os.path.join(ROOT, "android")
 DIST_DIR = os.path.join(ROOT, "dist")
@@ -15,19 +17,72 @@ RELEASE_DIR = os.path.join(ROOT, "release")
 KEYSTORE_PATH = os.path.join(ROOT, "build", "goatex-android.keystore")
 SRC_LOGO = os.path.join(ROOT, "src", "assets", "goatex-logo.png")
 
-JDK_BIN = r"C:\Users\PC\.jdks\openjdk-25.0.1\bin"
-SDK_DIR = os.path.join(os.environ.get("LOCALAPPDATA", ""), "Android", "Sdk")
-BUILD_TOOLS = os.path.join(SDK_DIR, "build-tools", "36.1.0")
-if not os.path.exists(BUILD_TOOLS):
-    BUILD_TOOLS = os.path.join(SDK_DIR, "build-tools", "35.0.0")
-ANDROID_JAR = os.path.join(SDK_DIR, "platforms", "android-36", "android.jar")
 
-AAPT2 = os.path.join(BUILD_TOOLS, "aapt2.exe")
-D8 = os.path.join(BUILD_TOOLS, "d8.bat")
-ZIPALIGN = os.path.join(BUILD_TOOLS, "zipalign.exe")
-APKSIGNER = os.path.join(BUILD_TOOLS, "apksigner.bat")
-JAVAC = os.path.join(JDK_BIN, "javac.exe")
-KEYTOOL = os.path.join(JDK_BIN, "keytool.exe")
+def detect_sdk_dir():
+    candidates = [
+        os.environ.get("ANDROID_HOME"),
+        os.environ.get("ANDROID_SDK_ROOT"),
+        os.path.join(os.environ.get("LOCALAPPDATA", ""), "Android", "Sdk") if IS_WIN else None,
+        os.path.expanduser("~/Android/Sdk"),
+        "/usr/local/lib/android/sdk",
+    ]
+    for c in candidates:
+        if c and os.path.isdir(c):
+            return c
+    raise RuntimeError("Android SDK not found (set ANDROID_HOME or install Android SDK).")
+
+
+def pick_latest_subdir(parent, prefix=""):
+    if not os.path.isdir(parent):
+        return None
+    entries = [d for d in os.listdir(parent) if d.startswith(prefix) and os.path.isdir(os.path.join(parent, d))]
+    if not entries:
+        return None
+
+    def ver_key(name):
+        parts = name[len(prefix) :].replace("-", ".").split(".")
+        return tuple(int(p) if p.isdigit() else 0 for p in parts)
+
+    entries.sort(key=ver_key, reverse=True)
+    return os.path.join(parent, entries[0])
+
+
+def detect_jdk_bin():
+    candidates = [
+        os.path.join(os.environ.get("JAVA_HOME", ""), "bin") if os.environ.get("JAVA_HOME") else None,
+        r"C:\Users\PC\.jdks\openjdk-25.0.1\bin" if IS_WIN else None,
+    ]
+    javac_name = "javac.exe" if IS_WIN else "javac"
+    for c in candidates:
+        if c and os.path.isfile(os.path.join(c, javac_name)):
+            return c
+    which_javac = shutil.which(javac_name)
+    if which_javac:
+        return os.path.dirname(which_javac)
+    raise RuntimeError("JDK javac not found (set JAVA_HOME).")
+
+
+SDK_DIR = detect_sdk_dir()
+JDK_BIN = detect_jdk_bin()
+BUILD_TOOLS = pick_latest_subdir(os.path.join(SDK_DIR, "build-tools"))
+PLATFORM_DIR = pick_latest_subdir(os.path.join(SDK_DIR, "platforms"), prefix="android-")
+if not BUILD_TOOLS or not PLATFORM_DIR:
+    raise RuntimeError(f"Android build-tools or platforms missing under {SDK_DIR}")
+ANDROID_JAR = os.path.join(PLATFORM_DIR, "android.jar")
+
+AAPT2 = os.path.join(BUILD_TOOLS, "aapt2.exe" if IS_WIN else "aapt2")
+D8 = os.path.join(BUILD_TOOLS, "d8.bat" if IS_WIN else "d8")
+ZIPALIGN = os.path.join(BUILD_TOOLS, "zipalign.exe" if IS_WIN else "zipalign")
+APKSIGNER = os.path.join(BUILD_TOOLS, "apksigner.bat" if IS_WIN else "apksigner")
+JAVAC = os.path.join(JDK_BIN, "javac.exe" if IS_WIN else "javac")
+KEYTOOL = os.path.join(JDK_BIN, "keytool.exe" if IS_WIN else "keytool")
+KEYSTORE_PASS = os.environ.get("GOATEX_KEYSTORE_PASS") or "goatex2026music"
+
+
+def wrap_script_cmd(tool_path, args):
+    if IS_WIN and tool_path.lower().endswith(".bat"):
+        return ["cmd", "/c", tool_path, *args]
+    return [tool_path, *args]
 
 
 def run(cmd, env=None):
@@ -284,19 +339,19 @@ def main():
     dex_dir = os.path.join(BUILD_OUT, "dex")
     os.makedirs(dex_dir, exist_ok=True)
     run(
-        [
-            "cmd",
-            "/c",
+        wrap_script_cmd(
             D8,
-            "--release",
-            "--min-api",
-            "26",
-            "--lib",
-            ANDROID_JAR,
-            "--output",
-            dex_dir,
-            *class_files,
-        ],
+            [
+                "--release",
+                "--min-api",
+                "26",
+                "--lib",
+                ANDROID_JAR,
+                "--output",
+                dex_dir,
+                *class_files,
+            ],
+        ),
         env=env,
     )
 
@@ -330,9 +385,9 @@ def main():
                 "-validity",
                 "10000",
                 "-storepass",
-                "goatex2026music",
+                KEYSTORE_PASS,
                 "-keypass",
-                "goatex2026music",
+                KEYSTORE_PASS,
                 "-dname",
                 "CN=GOATEX MUSIC, O=Hyacinthe Guerdebaye Mouledjim, C=TD",
             ],
@@ -340,36 +395,39 @@ def main():
         )
 
     # 10. Sign APK with v1 + v2 + v3 schemes (required for Xender install on Android 8..16)
-    final_apk = os.path.join(RELEASE_DIR, "GOATEX-Music-v2.0.apk")
+    pkg = json.load(open(os.path.join(ROOT, "package.json"), "r", encoding="utf-8"))
+    ver_parts = pkg.get("version", "2.0.0").split(".")
+    short_ver = ".".join(ver_parts[:2]) if len(ver_parts) >= 2 else "2.0"
+    final_apk = os.path.join(RELEASE_DIR, f"GOATEX-Music-v{short_ver}.apk")
     run(
-        [
-            "cmd",
-            "/c",
+        wrap_script_cmd(
             APKSIGNER,
-            "sign",
-            "--ks",
-            KEYSTORE_PATH,
-            "--ks-key-alias",
-            "goatex-music",
-            "--ks-pass",
-            "pass:goatex2026music",
-            "--key-pass",
-            "pass:goatex2026music",
-            "--v1-signing-enabled",
-            "true",
-            "--v2-signing-enabled",
-            "true",
-            "--v3-signing-enabled",
-            "true",
-            "--out",
-            final_apk,
-            aligned_apk,
-        ],
+            [
+                "sign",
+                "--ks",
+                KEYSTORE_PATH,
+                "--ks-key-alias",
+                "goatex-music",
+                "--ks-pass",
+                f"pass:{KEYSTORE_PASS}",
+                "--key-pass",
+                f"pass:{KEYSTORE_PASS}",
+                "--v1-signing-enabled",
+                "true",
+                "--v2-signing-enabled",
+                "true",
+                "--v3-signing-enabled",
+                "true",
+                "--out",
+                final_apk,
+                aligned_apk,
+            ],
+        ),
         env=env,
     )
 
     # 11. Cryptographic signature verification
-    run(["cmd", "/c", APKSIGNER, "verify", "--verbose", final_apk], env=env)
+    run(wrap_script_cmd(APKSIGNER, ["verify", "--verbose", final_apk]), env=env)
     size_mb = os.path.getsize(final_apk) / (1024 * 1024)
     print(f"SUCCESS: Built & verified {final_apk} ({size_mb:.2f} MB)")
 

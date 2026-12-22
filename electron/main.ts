@@ -917,11 +917,25 @@ function registerMediaProtocol(): void {
   });
 }
 
-function createMainWindow(): void {
-  const iconPath = app.isPackaged
-    ? path.join(__dirname, '..', 'dist', 'icon.png')
-    : path.join(__dirname, '..', 'build', 'icon.png');
+function resolveWindowIcon(): Electron.NativeImage | string | undefined {
+  const activeHtml = getActiveIndexHtmlPath();
+  const candidates = [
+    path.join(path.dirname(activeHtml), 'icon.png'),
+    path.join(__dirname, '..', 'dist', 'icon.png'),
+    path.join(__dirname, '..', 'build', 'icon.png'),
+    path.join(__dirname, '..', 'build', 'icon.ico'),
+  ];
+  for (const candidate of candidates) {
+    if (fs.existsSync(candidate)) {
+      const img = nativeImage.createFromPath(candidate);
+      if (!img.isEmpty()) return img;
+      return candidate;
+    }
+  }
+  return undefined;
+}
 
+function createMainWindow(): void {
   mainWindow = new BrowserWindow({
     width: 1400,
     height: 880,
@@ -930,7 +944,7 @@ function createMainWindow(): void {
     frame: false,
     backgroundColor: '#07090D',
     title: 'GOATEX MUSIC',
-    icon: fs.existsSync(iconPath) ? iconPath : undefined,
+    icon: resolveWindowIcon(),
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
@@ -1097,6 +1111,10 @@ function registerIpcHandlers(): void {
     else mainWindow.maximize();
   });
   ipcMain.on('window-close', () => mainWindow?.close());
+}
+
+if (process.platform === 'win32') {
+  app.setAppUserModelId('com.goatex.music');
 }
 
 app.whenReady().then(() => {

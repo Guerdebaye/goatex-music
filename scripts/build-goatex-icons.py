@@ -206,14 +206,53 @@ def render_white_squircle_icon(size):
     return bytes(out)
 
 
+def encode_ico_dib(size, rgba_bytes):
+    """Encode uncompressed 32bpp BGRA DIB + 1bpp AND mask per Win32 ICO spec."""
+    and_stride = ((size + 31) // 32) * 4
+    xor_size = size * size * 4
+    and_size = and_stride * size
+    header = struct.pack(
+        "<IiiHHIIiiII",
+        40,              # biSize
+        size,            # biWidth
+        size * 2,        # biHeight (XOR + AND)
+        1,               # biPlanes
+        32,              # biBitCount
+        0,               # biCompression = BI_RGB
+        xor_size + and_size,
+        0, 0, 0, 0,
+    )
+    xor_buf = bytearray(xor_size)
+    and_buf = bytearray(and_size)
+    for y in range(size):
+        src_y = size - 1 - y
+        src_row = src_y * size * 4
+        dst_row = y * size * 4
+        and_row = y * and_stride
+        for x in range(size):
+            si = src_row + x * 4
+            di = dst_row + x * 4
+            r, g, b, a = rgba_bytes[si], rgba_bytes[si + 1], rgba_bytes[si + 2], rgba_bytes[si + 3]
+            xor_buf[di] = b
+            xor_buf[di + 1] = g
+            xor_buf[di + 2] = r
+            xor_buf[di + 3] = a
+            if a == 0:
+                and_buf[and_row + (x >> 3)] |= 0x80 >> (x & 7)
+    return header + bytes(xor_buf) + bytes(and_buf)
+
+
 sizes = [16, 32, 48, 64, 128, 256]
-pngs = []
+ico_images = []
 for s in sizes:
-    p = encode_png(s, s, render_white_squircle_icon(s))
-    pngs.append((s, p))
+    rgba = render_white_squircle_icon(s)
     if s == 256:
+        p = encode_png(s, s, rgba)
         open("build/icon.png", "wb").write(p)
         open("public/icon.png", "wb").write(p)
+        ico_images.append((s, p))
+    else:
+        ico_images.append((s, encode_ico_dib(s, rgba)))
 
-write_ico("build/icon.ico", pngs)
+write_ico("build/icon.ico", ico_images)
 print(f"GOATEX official icons generated from {src_w}x{src_h} master PNG.")

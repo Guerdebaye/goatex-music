@@ -49,6 +49,7 @@
   "build": {
     "appId": "com.goatex.music",
     "productName": "GOATEX MUSIC",
+    "afterPack": "scripts/after-pack-win.cjs",
     "publish": [
       {
         "provider": "github",

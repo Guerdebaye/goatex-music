@@ -21,6 +21,7 @@ import { useStudioStore } from '../store/useStudioStore';
 import type { ThemeMode } from '../types/audio';
 import { buildAlbums, buildArtists, formatListenTime } from '../utils/library';
 import { ArtworkCover } from './ArtworkCover';
+import { GoatexFox, MUSIC_FOX_EXPRESSIONS, type FoxExpression } from './GoatexFox';
 import { GoatexLogo } from './GoatexLogo';
 
 export const SettingsProfileView: React.FC = () => {
@@ -44,6 +45,7 @@ export const SettingsProfileView: React.FC = () => {
   const rollbackOta = useStudioStore((s) => s.rollbackOta);
 
   const [nameInput, setNameInput] = useState(userName);
+  const [previewExpr, setPreviewExpr] = useState<FoxExpression>('listening');
   const android = isAndroidApp();
 
   useEffect(() => {
@@ -517,17 +519,68 @@ export const SettingsProfileView: React.FC = () => {
         </div>
       </section>
 
-      {/* About, Official Logo on Pure White & Creator Credits */}
-      <section className="gx-surface rounded-3xl p-6 space-y-4">
-        <div className="text-[10px] font-mono-studio uppercase tracking-[0.2em] text-[var(--text-muted)]">
-          À propos &amp; Propriété Intellectuelle
+      {/* About, Animated Discret Identity (16 Musical Animations) & Creator Credits */}
+      <section className="gx-surface rounded-3xl p-6 space-y-5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="text-[10px] font-mono-studio uppercase tracking-[0.2em] text-[var(--text-muted)]">
+            À propos &amp; Identité Animée (Mode Discret)
+          </div>
+          <button
+            type="button"
+            onClick={() => window.dispatchEvent(new CustomEvent('goatex-replay-splash'))}
+            className="cursor-pointer gx-btn flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium"
+          >
+            <Sparkles className="w-3.5 h-3.5 text-[var(--accent)]" aria-hidden="true" />
+            <span>Rejouer l’intro</span>
+          </button>
         </div>
 
-        <GoatexLogo variant="about" />
+        <GoatexLogo variant="about" expr={previewExpr} />
+
+        {/* Interactive 16 Musical Expressions Showcase */}
+        <div className="rounded-2xl gx-well p-4 space-y-3 border border-[var(--border-subtle)]">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="w-16 h-16 rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] p-1.5 flex items-center justify-center shrink-0">
+                <GoatexFox expr={previewExpr} trackCursor className="w-full h-full" />
+              </div>
+              <div className="min-w-0">
+                <div className="text-xs font-semibold text-[var(--text-primary)]">
+                  {MUSIC_FOX_EXPRESSIONS.find((e) => e.id === previewExpr)?.num} ·{' '}
+                  {MUSIC_FOX_EXPRESSIONS.find((e) => e.id === previewExpr)?.name}
+                </div>
+                <div className="text-[11px] text-[var(--text-secondary)] mt-0.5">
+                  {MUSIC_FOX_EXPRESSIONS.find((e) => e.id === previewExpr)?.usage}
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap gap-1.5">
+            {MUSIC_FOX_EXPRESSIONS.map((item) => {
+              const active = item.id === previewExpr;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => setPreviewExpr(item.id)}
+                  className={`cursor-pointer px-2.5 py-1 rounded-full text-[11px] font-medium transition-colors ${
+                    active
+                      ? 'gx-btn-primary'
+                      : 'bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] border border-[var(--border-subtle)]'
+                  }`}
+                >
+                  <span className="font-mono-studio text-[10px] opacity-75 mr-1">{item.num}</span>
+                  {item.name}
+                </button>
+              );
+            })}
+          </div>
+        </div>
 
         <div className="pt-4 border-t border-[var(--border-subtle)] flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--text-secondary)]">
           <span>
-            Application musicale desktop 100 % hors ligne — moteur Web Audio DSP &amp; FFmpeg embarqué.
+            Application musicale 100 % hors ligne — moteur Web Audio DSP &amp; FFmpeg embarqué.
           </span>
           <span className="font-mono-studio text-[11px] text-[var(--text-muted)]">
             © {new Date().getFullYear()} Hyacinthe Guerdebaye Mouledjim

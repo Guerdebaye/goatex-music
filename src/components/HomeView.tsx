@@ -1,4 +1,4 @@
-import React, { useMemo } from 'react';
+import React, { useMemo, useState } from 'react';
 import { motion } from 'framer-motion';
 import {
   ArrowRight,
@@ -17,6 +17,7 @@ import { useStudioStore } from '../store/useStudioStore';
 import { buildAlbums, buildArtists, getTimeGreeting } from '../utils/library';
 import { formatDurationShort, formatTime } from '../utils/time';
 import { ArtworkCover, PlaylistMosaic } from './ArtworkCover';
+import { GoatexFox, MUSIC_FOX_EXPRESSIONS } from './GoatexFox';
 import { GoatexLogo } from './GoatexLogo';
 
 export const HomeView: React.FC = () => {
@@ -72,6 +73,11 @@ export const HomeView: React.FC = () => {
     return tracks[0] || null;
   }, [currentTrackId, trackMap, recentTracks, tracks]);
 
+  const [heroIdx, setHeroIdx] = useState(1); // default: 'welcome'
+  const heroExpr = MUSIC_FOX_EXPRESSIONS[heroIdx]?.id || 'welcome';
+  const cycleHeroExpr = () =>
+    setHeroIdx((idx) => (idx + 1) % MUSIC_FOX_EXPRESSIONS.length);
+
   const { greeting, contextHint } = useMemo(() => getTimeGreeting(), []);
 
   // Keynote-level empty onboarding when library has 0 tracks
@@ -84,7 +90,14 @@ export const HomeView: React.FC = () => {
           transition={{ duration: 0.35, ease: [0.22, 1, 0.36, 1] }}
           className="my-auto max-w-2xl w-full text-center flex flex-col items-center"
         >
-          <GoatexLogo variant="hero" className="mb-7" />
+          <button
+            type="button"
+            onClick={cycleHeroExpr}
+            title="Cliquer pour changer l’animation GOATEX MUSIC"
+            className="cursor-pointer mb-7 focus:outline-none group"
+          >
+            <GoatexLogo variant="hero" expr={heroExpr} />
+          </button>
 
           <h1 className="font-display text-3xl lg:text-4xl font-bold text-[var(--text-primary)] tracking-tight">
             Ta musique locale, sublimée.
@@ -159,15 +172,25 @@ export const HomeView: React.FC = () => {
     <div className="h-full overflow-y-auto px-6 lg:px-8 py-6 space-y-8">
       {/* Editorial Greeting Header */}
       <div className="flex flex-wrap items-end justify-between gap-4">
-        <div>
-          <p className="text-xs font-mono-studio uppercase tracking-[0.16em] text-[var(--accent)] font-semibold">
-            {greeting}
-            {userName && userName !== 'Auditeur GOATEX' ? `, ${userName}` : ''}
-          </p>
-          <h1 className="font-display text-3xl font-bold text-[var(--text-primary)] mt-1">
-            Pour toi aujourd’hui
-          </h1>
-          <p className="text-xs text-[var(--text-secondary)] mt-1">{contextHint}</p>
+        <div className="flex items-center gap-3.5">
+          <button
+            type="button"
+            onClick={cycleHeroExpr}
+            title="Cliquer pour animer le compagnon GOATEX MUSIC"
+            className="hidden sm:flex cursor-pointer w-12 h-12 rounded-2xl gx-surface p-1 items-center justify-center shrink-0 hover:scale-[1.03] transition-transform"
+          >
+            <GoatexFox expr={isPlaying ? 'listening' : heroExpr} trackCursor className="w-full h-full" />
+          </button>
+          <div>
+            <p className="text-xs font-mono-studio uppercase tracking-[0.16em] text-[var(--accent)] font-semibold">
+              {greeting}
+              {userName && userName !== 'Auditeur GOATEX' ? `, ${userName}` : ''}
+            </p>
+            <h1 className="font-display text-3xl font-bold text-[var(--text-primary)] mt-1">
+              Pour toi aujourd’hui
+            </h1>
+            <p className="text-xs text-[var(--text-secondary)] mt-1">{contextHint}</p>
+          </div>
         </div>
 
         <button

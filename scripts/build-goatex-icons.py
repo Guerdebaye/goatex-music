@@ -4,15 +4,14 @@ import shutil
 import struct
 import zlib
 
-SRC_LOGO = r"C:\Users\PC\.gemini\antigravity\brain\17efa09d-7dc9-46de-bed7-644b5d933b5e\.user_uploaded\media_1795383779213_ab574cb3.png"
+SRC_LOGO = os.path.join("src", "assets", "goatex-logo.png")
 
 os.makedirs("build", exist_ok=True)
 os.makedirs("public", exist_ok=True)
 os.makedirs(os.path.join("src", "assets"), exist_ok=True)
 
-# Copy exact unmodified official GOATEX logo
+# Keep public/goatex-logo.png synced with the generated Discret V3.5 master PNG
 shutil.copyfile(SRC_LOGO, os.path.join("public", "goatex-logo.png"))
-shutil.copyfile(SRC_LOGO, os.path.join("src", "assets", "goatex-logo.png"))
 
 
 def decode_png_rgba(path):
@@ -157,8 +156,8 @@ def sample_area(x0, y0, x1, y1):
 
 def render_white_squircle_icon(size):
     out = bytearray(size * size * 4)
-    # Optical margin: logo occupies 74% of width inside a crisp pure-white Apple-style squircle
-    pad_ratio = 0.74
+    # Optical margin: logo occupies 80% of width inside a crisp pure-white squircle
+    pad_ratio = 0.80
     scale = (size * pad_ratio) / max(src_w, src_h)
     draw_w = src_w * scale
     draw_h = src_h * scale

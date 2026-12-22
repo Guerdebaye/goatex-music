@@ -14,6 +14,7 @@ import {
 import { BUILTIN_SOUND_MODES, EQ_LABELS } from '../audio/presets';
 import { useStudioStore } from '../store/useStudioStore';
 import type { ReverbSize } from '../types/audio';
+import { GoatexFox } from './GoatexFox';
 
 export const SoundAlchemyRack: React.FC = () => {
   const customModes = useStudioStore((s) => s.customModes);
@@ -37,17 +38,25 @@ export const SoundAlchemyRack: React.FC = () => {
     <div className="h-full overflow-y-auto px-6 lg:px-8 py-6 space-y-6">
       {/* Header */}
       <div className="flex flex-wrap items-end justify-between gap-4">
-        <div>
-          <div className="flex items-center gap-2 text-[11px] font-mono-studio uppercase tracking-[0.18em] text-[var(--accent)] font-semibold">
-            <Sliders className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>Moteur DSP Temps Réel</span>
+        <div className="flex items-center gap-3.5">
+          <div
+            className="hidden sm:flex w-12 h-12 rounded-2xl gx-surface p-1 items-center justify-center shrink-0"
+            title={dspBypass ? 'Alchimie Sonore en pause (Bypass)' : 'Alchimie Sonore active'}
+          >
+            <GoatexFox expr={dspBypass ? 'sleep' : 'magic'} className="w-full h-full" />
           </div>
-          <h1 className="font-display text-3xl font-bold text-[var(--text-primary)] mt-0.5">
-            Alchimie Sonore &amp; EQ 10 Bandes
-          </h1>
-          <p className="text-xs text-[var(--text-secondary)] mt-1">
-            Sculpte la couleur sonore 100 % hors ligne — sans jamais altérer tes fichiers originaux.
-          </p>
+          <div>
+            <div className="flex items-center gap-2 text-[11px] font-mono-studio uppercase tracking-[0.18em] text-[var(--accent)] font-semibold">
+              <Sliders className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Moteur DSP Temps Réel</span>
+            </div>
+            <h1 className="font-display text-3xl font-bold text-[var(--text-primary)] mt-0.5">
+              Alchimie Sonore &amp; EQ 10 Bandes
+            </h1>
+            <p className="text-xs text-[var(--text-secondary)] mt-1">
+              Sculpte la couleur sonore 100 % hors ligne — sans jamais altérer tes fichiers originaux.
+            </p>
+          </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">

@@ -11,7 +11,8 @@ import {
   PlaylistsView,
 } from './components/EntityViews';
 import { ExportModal } from './components/ExportModal';
-import { GoatexLogo } from './components/GoatexLogo';
+import { GoatexFox } from './components/GoatexFox';
+import { GoatexSplash } from './components/GoatexSplash';
 import { GoatexStage } from './components/GoatexStage';
 import { HomeView } from './components/HomeView';
 import { MobileNavBar } from './components/MobileNavBar';
@@ -251,6 +252,9 @@ export const App: React.FC = () => {
         {/* Export Modal */}
         <ExportModal />
 
+        {/* Discret Animated Boot & Replay Splash */}
+        <GoatexSplash />
+
         {/* Drag & Drop Audio Overlay */}
         <AnimatePresence>
           {dragActive && (
@@ -261,7 +265,7 @@ export const App: React.FC = () => {
               className="pointer-events-none fixed inset-0 z-50 bg-black/75 backdrop-blur-md flex items-center justify-center p-8"
             >
               <div className="gx-elevated rounded-3xl px-12 py-10 flex flex-col items-center gap-4 border-2 border-dashed border-[var(--accent)]">
-                <GoatexLogo variant="capsule" />
+                <GoatexFox expr="leaping" className="w-28 h-28" />
                 <FileAudio className="w-10 h-10 text-[var(--accent)]" aria-hidden="true" />
                 <p className="font-display font-bold text-lg text-[var(--text-primary)]">
                   Dépose ta musique dans GOATEX MUSIC
@@ -285,8 +289,8 @@ export const App: React.FC = () => {
                 transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
                 className="fixed bottom-[148px] lg:bottom-24 left-4 right-4 sm:left-auto sm:right-5 sm:w-96 z-50 gx-elevated rounded-2xl p-3.5 border border-[var(--accent-border)] flex items-center gap-3 shadow-2xl"
               >
-                <div className="w-9 h-9 rounded-xl bg-[var(--accent-soft)] border border-[var(--accent-border)] flex items-center justify-center text-[var(--accent)] shrink-0">
-                  <Sparkles className="w-4 h-4" aria-hidden="true" />
+                <div className="w-10 h-10 rounded-xl bg-[var(--accent-soft)] border border-[var(--accent-border)] p-1 flex items-center justify-center shrink-0">
+                  <GoatexFox headOnly expr="success" className="w-full h-full" />
                 </div>
                 <div className="min-w-0 flex-1">
                   <div className="text-xs font-semibold text-[var(--text-primary)] truncate">

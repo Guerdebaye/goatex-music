@@ -222,7 +222,11 @@ const GoatexStageInner: React.FC = () => {
           {/* Top Stage Header */}
           <header className="relative z-10 h-16 px-6 flex items-center justify-between shrink-0">
             <div className="flex items-center gap-3">
-              <GoatexLogo variant="capsule" />
+              <GoatexLogo
+                variant="capsule"
+                expr={stageTab === 'lyrics' ? 'reading' : isPlaying ? 'listening' : 'focus'}
+                className="!bg-white/10 !border-white/15"
+              />
               <span className="font-mono-studio text-[10px] uppercase tracking-[0.24em] text-white/60">
                 GOATEX STAGE
               </span>

@@ -309,7 +309,11 @@ def main():
     # 5. Compile Java sources targeting Java 17 bytecode for Android d8
     classes_dir = os.path.join(BUILD_OUT, "classes")
     os.makedirs(classes_dir, exist_ok=True)
-    java_sources = [os.path.join(ANDROID_DIR, "src", "com", "goatex", "music", "MainActivity.java")]
+    java_sources = []
+    for root_d, _, files in os.walk(os.path.join(ANDROID_DIR, "src")):
+        for fn in sorted(files):
+            if fn.endswith(".java"):
+                java_sources.append(os.path.join(root_d, fn))
     r_java = os.path.join(gen_java, "com", "goatex", "music", "R.java")
     if os.path.exists(r_java):
         java_sources.append(r_java)

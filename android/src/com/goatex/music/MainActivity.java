@@ -3,6 +3,10 @@ package com.goatex.music;
 import android.Manifest;
 import android.annotation.SuppressLint;
 import android.app.Activity;
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
 import android.content.ClipData;
 import android.content.ContentResolver;
 import android.content.ContentUris;
@@ -14,6 +18,10 @@ import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Color;
+import android.media.AudioFormat;
+import android.media.MediaCodec;
+import android.media.MediaExtractor;
+import android.media.MediaFormat;
 import android.media.MediaMetadataRetriever;
 import android.net.Uri;
 import android.os.Build;
@@ -21,6 +29,7 @@ import android.os.Bundle;
 import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.ParcelFileDescriptor;
 import android.provider.MediaStore;
 import android.provider.OpenableColumns;
 import android.util.Base64;
@@ -41,6 +50,7 @@ import android.widget.Toast;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.io.BufferedOutputStream;
 import java.io.BufferedReader;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -53,6 +63,8 @@ import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.ArrayList;
@@ -60,6 +72,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -80,18 +93,26 @@ public class MainActivity extends Activity {
             "https://github.com/Guerdebaye/goatex-music/releases/download/ota-latest/ota-manifest.json";
     private static final int REQ_AUDIO_PERM = 2001;
     private static final int REQ_PICK_AUDIO = 2002;
+    private static final int REQ_NOTIF_PERM = 2003;
     private static final String DB_FILE_NAME = "goatex-music-db.json";
     private static final String OTA_DIR_NAME = "ota-www";
     private static final String OTA_META_NAME = "ota-meta.json";
     private static final String OTA_PENDING_DIR_NAME = "ota-pending";
     private static final String OTA_PENDING_META_NAME = "ota-pending-meta.json";
+    private static final String OTA_NOTIF_CHANNEL_ID = "goatex_updates_channel";
+    private static final int OTA_NOTIF_ID = 4202;
 
     private FrameLayout rootContainer;
     private WebView webView;
     private final ExecutorService executor = Executors.newCachedThreadPool();
-    private final Map<String, String> uriToFilePathCache = new HashMap<>();
+    private final ExecutorService dbWriteExecutor = Executors.newSingleThreadExecutor();
+    private final Object dbWriteLock = new Object();
+    private volatile String pendingDbJson = null;
+    private final Map<String, String> uriToFilePathCache = new ConcurrentHashMap<>();
     private final AtomicBoolean otaCheckInFlight = new AtomicBoolean(false);
     private volatile String lastUpdateStatusJson = null;
+    private volatile boolean notifPermRequested = false;
+    private volatile String lastNotifiedOtaVersion = null;
 
     private String pendingScanCallbackId = null;
     private String pendingPickCallbackId = null;
@@ -111,10 +132,12 @@ public class MainActivity extends Activity {
                 FrameLayout.LayoutParams.MATCH_PARENT
         ));
 
-        // Safe-area padding for Android 15+ forced edge-to-edge (prevents status/nav bar overlap)
+        // Safe-area + IME keyboard padding for Android 15+ forced edge-to-edge
         rootContainer.setOnApplyWindowInsetsListener((v, insets) -> {
             if (Build.VERSION.SDK_INT >= 30) {
-                android.graphics.Insets sys = insets.getInsets(WindowInsets.Type.systemBars());
+                android.graphics.Insets sys = insets.getInsets(
+                        WindowInsets.Type.systemBars() | WindowInsets.Type.ime()
+                );
                 v.setPadding(sys.left, sys.top, sys.right, sys.bottom);
             } else {
                 v.setPadding(
@@ -142,14 +165,33 @@ public class MainActivity extends Activity {
         webView.setWebChromeClient(new WebChromeClient());
         webView.setWebViewClient(new LocalOfflineWebViewClient());
 
+        PlaybackService.setMediaCommandListener(action -> runOnUiThread(() -> {
+            if (webView != null) {
+                webView.evaluateJavascript(
+                        "window.__goatexMediaAction && window.__goatexMediaAction("
+                                + JSONObject.quote(action) + ");",
+                        null
+                );
+            }
+        }));
+
         // Automatically promote any OTA update downloaded during a previous session
-        promotePendingOta();
+        boolean promoted = promotePendingOta();
+        if (promoted) {
+            webView.clearCache(true);
+        }
         lastUpdateStatusJson = buildUpdateStatusJson("idle", null, null, null, null, null);
 
         webView.loadUrl("https://" + APP_HOST + "/index.html");
 
         // Silent background OTA check 3.5s after launch (never blocks offline usage)
         new Handler(Looper.getMainLooper()).postDelayed(() -> checkForOtaUpdates(true), 3500);
+    }
+
+    @Override
+    protected void onStop() {
+        flushPendingDbSync();
+        super.onStop();
     }
 
     @Override
@@ -171,12 +213,43 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        PlaybackService.setMediaCommandListener(null);
+        if (isFinishing()) {
+            try {
+                stopService(new Intent(this, PlaybackService.class));
+            } catch (Exception ignored) {
+            }
+        }
+        flushPendingDbSync();
+        dbWriteExecutor.shutdownNow();
         executor.shutdownNow();
         if (webView != null) {
             webView.destroy();
             webView = null;
         }
         super.onDestroy();
+    }
+
+    private void flushPendingDbSync() {
+        String json = pendingDbJson;
+        if (json == null) return;
+        pendingDbJson = null;
+        writeDbFileSync(json);
+    }
+
+    private boolean writeDbFileSync(String json) {
+        synchronized (dbWriteLock) {
+            try {
+                File tmp = new File(getFilesDir(), DB_FILE_NAME + ".tmp");
+                File target = new File(getFilesDir(), DB_FILE_NAME);
+                try (FileOutputStream fos = new FileOutputStream(tmp)) {
+                    fos.write(json.getBytes(StandardCharsets.UTF_8));
+                }
+                return tmp.renameTo(target);
+            } catch (Exception e) {
+                return false;
+            }
+        }
     }
 
     private void sendJsCallback(final String callbackId, final String jsonPayload) {
@@ -271,7 +344,9 @@ public class MainActivity extends Activity {
                     MediaStore.Audio.Media.DISPLAY_NAME,
                     MediaStore.Audio.Media.DATA
             };
-            String selection = MediaStore.Audio.Media.DURATION + " > 1000";
+            String selection = MediaStore.Audio.Media.IS_MUSIC + " != 0 OR "
+                    + MediaStore.Audio.Media.DURATION + " >= 500 OR "
+                    + MediaStore.Audio.Media.MIME_TYPE + " LIKE 'audio/%'";
             String sortOrder = MediaStore.Audio.Media.DATE_ADDED + " DESC";
 
             try (Cursor cursor = cr.query(collection, projection, selection, null, sortOrder)) {
@@ -287,7 +362,7 @@ public class MainActivity extends Activity {
                     int idxData = cursor.getColumnIndex(MediaStore.Audio.Media.DATA);
 
                     int count = 0;
-                    while (cursor.moveToNext() && count < 500) {
+                    while (cursor.moveToNext() && count < 2000) {
                         long id = cursor.getLong(idxId);
                         Uri contentUri = ContentUris.withAppendedId(collection, id);
                         String uriStr = contentUri.toString();
@@ -315,7 +390,7 @@ public class MainActivity extends Activity {
                         }
 
                         String format = detectFormat(displayName, mime);
-                        String coverDataUrl = count < 180 ? extractCoverThumbnail(contentUri) : null;
+                        String coverDataUrl = count < 300 ? extractCoverThumbnail(contentUri) : null;
 
                         JSONObject obj = new JSONObject();
                         obj.put("id", sha1Short(uriStr));
@@ -425,7 +500,7 @@ public class MainActivity extends Activity {
             BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.length, bounds);
             int maxDim = Math.max(bounds.outWidth, bounds.outHeight);
             int sample = 1;
-            while (maxDim / sample > 240) sample *= 2;
+            while (maxDim / sample > 192) sample *= 2;
 
             BitmapFactory.Options opts = new BitmapFactory.Options();
             opts.inSampleSize = sample;
@@ -433,7 +508,7 @@ public class MainActivity extends Activity {
             if (bmp == null) return null;
 
             ByteArrayOutputStream baos = new ByteArrayOutputStream();
-            bmp.compress(Bitmap.CompressFormat.JPEG, 76, baos);
+            bmp.compress(Bitmap.CompressFormat.JPEG, 72, baos);
             bmp.recycle();
             return "data:image/jpeg;base64," + Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP);
         } catch (Exception e) {
@@ -541,31 +616,33 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public String loadData() {
-            File db = new File(getFilesDir(), DB_FILE_NAME);
-            if (!db.exists()) return "";
-            try (FileInputStream fis = new FileInputStream(db);
-                 ByteArrayOutputStream baos = new ByteArrayOutputStream()) {
-                byte[] buf = new byte[8192];
-                int n;
-                while ((n = fis.read(buf)) > 0) baos.write(buf, 0, n);
-                return baos.toString("UTF-8");
-            } catch (Exception e) {
-                return "";
+            flushPendingDbSync();
+            synchronized (dbWriteLock) {
+                File db = new File(getFilesDir(), DB_FILE_NAME);
+                if (!db.exists()) return "";
+                try (FileInputStream fis = new FileInputStream(db);
+                     ByteArrayOutputStream baos = new ByteArrayOutputStream()) {
+                    byte[] buf = new byte[8192];
+                    int n;
+                    while ((n = fis.read(buf)) > 0) baos.write(buf, 0, n);
+                    return baos.toString("UTF-8");
+                } catch (Exception e) {
+                    return "";
+                }
             }
         }
 
         @JavascriptInterface
         public boolean saveData(String json) {
-            try {
-                File tmp = new File(getFilesDir(), DB_FILE_NAME + ".tmp");
-                File target = new File(getFilesDir(), DB_FILE_NAME);
-                try (FileOutputStream fos = new FileOutputStream(tmp)) {
-                    fos.write(json.getBytes(StandardCharsets.UTF_8));
-                }
-                return tmp.renameTo(target);
-            } catch (Exception e) {
-                return false;
-            }
+            if (json == null) return false;
+            pendingDbJson = json;
+            dbWriteExecutor.execute(() -> {
+                String snapshot = pendingDbJson;
+                if (snapshot == null) return;
+                pendingDbJson = null;
+                writeDbFileSync(snapshot);
+            });
+            return true;
         }
 
         @JavascriptInterface
@@ -593,8 +670,85 @@ public class MainActivity extends Activity {
                 intent.setType("audio/*");
                 intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
                 intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
-                startActivityForResult(Intent.createChooser(intent, "Importer audio — GOATEX MUSIC"), REQ_PICK_AUDIO);
+                startActivityForResult(intent, REQ_PICK_AUDIO);
             });
+        }
+
+        @JavascriptInterface
+        public void extractWaveformPeaks(String filePath, int buckets, String callbackId) {
+            executor.execute(() -> {
+                String res = extractWaveformNative(filePath, buckets);
+                sendJsCallback(callbackId, res != null ? res : "null");
+            });
+        }
+
+        @JavascriptInterface
+        public void exportAudioClipNative(
+                String sourceUriStr,
+                String fileName,
+                String title,
+                double startSec,
+                double endSec,
+                double fadeInSec,
+                double fadeOutSec,
+                boolean bakeSpeed,
+                double speed,
+                String callbackId
+        ) {
+            executor.execute(() -> {
+                String json = exportAudioCutNative(
+                        sourceUriStr,
+                        fileName,
+                        title,
+                        startSec,
+                        endSec,
+                        fadeInSec,
+                        fadeOutSec,
+                        bakeSpeed,
+                        speed
+                );
+                sendJsCallback(callbackId, json);
+            });
+        }
+
+        @JavascriptInterface
+        public void updatePlaybackNotification(
+                String title,
+                String artist,
+                String album,
+                String coverDataUrl,
+                boolean playing
+        ) {
+            if (playing && Build.VERSION.SDK_INT >= 33 && !notifPermRequested) {
+                if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                    notifPermRequested = true;
+                    runOnUiThread(() -> requestPermissions(
+                            new String[]{Manifest.permission.POST_NOTIFICATIONS},
+                            REQ_NOTIF_PERM
+                    ));
+                }
+            }
+            try {
+                Intent svc = new Intent(MainActivity.this, PlaybackService.class);
+                svc.setAction(PlaybackService.ACTION_UPDATE);
+                svc.putExtra(PlaybackService.EXTRA_TITLE, title != null ? title : "GOATEX MUSIC");
+                svc.putExtra(PlaybackService.EXTRA_ARTIST, artist != null ? artist : "Lecture hors ligne");
+                svc.putExtra(PlaybackService.EXTRA_ALBUM, album != null ? album : "");
+                svc.putExtra(PlaybackService.EXTRA_COVER, coverDataUrl != null ? coverDataUrl : "");
+                svc.putExtra(PlaybackService.EXTRA_PLAYING, playing);
+                startForegroundService(svc);
+            } catch (Exception ignored) {
+            }
+        }
+
+        @JavascriptInterface
+        public void stopPlaybackService() {
+            try {
+                Intent svc = new Intent(MainActivity.this, PlaybackService.class);
+                svc.setAction(PlaybackService.ACTION_STOP);
+                startService(svc);
+            } catch (Exception ignored) {
+            }
         }
 
         @JavascriptInterface
@@ -658,9 +812,30 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public String getTrackLyrics(String filePath) {
             try {
-                String realPath = uriToFilePathCache.get(filePath);
-                if (realPath == null && filePath != null && filePath.startsWith("/")) {
-                    realPath = filePath;
+                String realPath = filePath != null ? uriToFilePathCache.get(filePath) : null;
+                if (realPath == null && filePath != null) {
+                    if (filePath.startsWith("/")) {
+                        realPath = filePath;
+                    } else if (filePath.startsWith("content://media/")) {
+                        try (Cursor c = getContentResolver().query(
+                                Uri.parse(filePath),
+                                new String[]{MediaStore.Audio.Media.DATA},
+                                null,
+                                null,
+                                null
+                        )) {
+                            if (c != null && c.moveToFirst()) {
+                                int idx = c.getColumnIndex(MediaStore.Audio.Media.DATA);
+                                if (idx >= 0) {
+                                    realPath = c.getString(idx);
+                                    if (realPath != null && !realPath.isEmpty()) {
+                                        uriToFilePathCache.put(filePath, realPath);
+                                    }
+                                }
+                            }
+                        } catch (Exception ignored) {
+                        }
+                    }
                 }
                 if (realPath != null) {
                     File audioFile = new File(realPath);
@@ -861,6 +1036,50 @@ public class MainActivity extends Activity {
         }
     }
 
+    private void showUpdateReadyNotification(String version, String notes) {
+        if (version == null || version.isEmpty() || version.equals(lastNotifiedOtaVersion)) return;
+        lastNotifiedOtaVersion = version;
+        if (Build.VERSION.SDK_INT >= 33
+                && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            return;
+        }
+        try {
+            NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+            if (nm == null) return;
+            NotificationChannel ch = new NotificationChannel(
+                    OTA_NOTIF_CHANNEL_ID,
+                    "Mises à jour GOATEX MUSIC",
+                    NotificationManager.IMPORTANCE_DEFAULT
+            );
+            ch.setDescription("Notifications lorsqu'une mise à jour GOATEX MUSIC est prête à appliquer");
+            nm.createNotificationChannel(ch);
+
+            Intent openIntent = new Intent(this, MainActivity.class);
+            openIntent.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+            PendingIntent pi = PendingIntent.getActivity(
+                    this,
+                    10,
+                    openIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
+            );
+
+            String body = (notes != null && !notes.isEmpty())
+                    ? notes + " — Ouvre l'app pour appliquer."
+                    : "Nouvelle version " + version + " prête à appliquer.";
+
+            Notification notif = new Notification.Builder(this, OTA_NOTIF_CHANNEL_ID)
+                    .setSmallIcon(R.mipmap.ic_launcher)
+                    .setContentTitle("Mise à jour GOATEX MUSIC (" + version + ")")
+                    .setContentText(body)
+                    .setStyle(new Notification.BigTextStyle().bigText(body))
+                    .setContentIntent(pi)
+                    .setAutoCancel(true)
+                    .build();
+            nm.notify(OTA_NOTIF_ID, notif);
+        } catch (Exception ignored) {
+        }
+    }
+
     private void emitUpdateStatus(
             String state,
             String kind,
@@ -871,6 +1090,9 @@ public class MainActivity extends Activity {
     ) {
         final String json = buildUpdateStatusJson(state, kind, availableVersion, notes, progress, error);
         lastUpdateStatusJson = json;
+        if ("ready".equals(state) && availableVersion != null) {
+            showUpdateReadyNotification(availableVersion, notes);
+        }
         final String quoted = JSONObject.quote(json);
         runOnUiThread(() -> {
             if (webView != null) {
@@ -889,9 +1111,14 @@ public class MainActivity extends Activity {
                 || url.startsWith("https://release-assets.githubusercontent.com/");
     }
 
+    private static String getSemverCore(String ver) {
+        if (ver == null) return "0.0.0";
+        return ver.replaceFirst("^v", "").split("\\+")[0].split("-")[0].trim();
+    }
+
     private static int compareSemver(String a, String b) {
-        String[] pa = a.replaceFirst("^v", "").split("\\.");
-        String[] pb = b.replaceFirst("^v", "").split("\\.");
+        String[] pa = getSemverCore(a).split("\\.");
+        String[] pb = getSemverCore(b).split("\\.");
         for (int i = 0; i < 3; i++) {
             int va = i < pa.length ? parseIntSafe(pa[i]) : 0;
             int vb = i < pb.length ? parseIntSafe(pb[i]) : 0;
@@ -963,16 +1190,17 @@ public class MainActivity extends Activity {
                 String notes = manifest.optString("notes", "Nouvelle mise à jour GOATEX MUSIC prête.");
 
                 boolean minOk = minAppVersion.isEmpty() || compareSemver(APP_VERSION, minAppVersion) >= 0;
+                boolean notDowngrade = bundleVersion.isEmpty() || compareSemver(bundleVersion, APP_VERSION) >= 0;
                 JSONObject activeMeta = readActiveOtaMeta();
                 JSONObject pendingMeta = readPendingOtaMeta();
                 String installedBundle = activeMeta != null ? activeMeta.optString("bundleVersion", "") : "";
 
-                if (minOk && pendingMeta != null && bundleVersion.equals(pendingMeta.optString("bundleVersion", ""))) {
+                if (minOk && notDowngrade && pendingMeta != null && bundleVersion.equals(pendingMeta.optString("bundleVersion", ""))) {
                     emitUpdateStatus("ready", "ota", bundleVersion, notes, 100, null);
                     return;
                 }
 
-                if (!minOk || bundleVersion.isEmpty() || downloadUrl.isEmpty() || expectedSha.isEmpty()
+                if (!minOk || !notDowngrade || bundleVersion.isEmpty() || downloadUrl.isEmpty() || expectedSha.isEmpty()
                         || !isAllowedOtaUrl(downloadUrl) || bundleVersion.equals(installedBundle)) {
                     emitUpdateStatus(silent ? "idle" : "up-to-date", null, null, null, null, null);
                     return;
@@ -1043,7 +1271,17 @@ public class MainActivity extends Activity {
 
                 emitUpdateStatus("ready", "ota", bundleVersion, notes, 100, null);
             } catch (Exception e) {
-                if (silent) {
+                JSONObject pendingMeta = readPendingOtaMeta();
+                if (pendingMeta != null) {
+                    emitUpdateStatus(
+                            "ready",
+                            "ota",
+                            pendingMeta.optString("bundleVersion", null),
+                            pendingMeta.optString("notes", "Mise à jour prête à appliquer."),
+                            100,
+                            null
+                    );
+                } else if (silent) {
                     emitUpdateStatus("idle", null, null, null, null, null);
                 } else {
                     String msg = e.getMessage() != null ? e.getMessage() : "Erreur réseau";
@@ -1272,30 +1510,658 @@ public class MainActivity extends Activity {
         }
     }
 
+    // ==================== NATIVE BOUNDED-RAM WAVEFORM & WAV CLIP CUTTER ====================
+
+    private void emitExportProgress(int pct) {
+        runOnUiThread(() -> {
+            if (webView != null) {
+                webView.evaluateJavascript(
+                        "window.__goatexExportProgress && window.__goatexExportProgress(" + pct + ");",
+                        null
+                );
+            }
+        });
+    }
+
+    private void configureExtractorSource(MediaExtractor extractor, String uriStr) throws IOException {
+        if (uriStr.startsWith("content://") || uriStr.startsWith("file://")) {
+            extractor.setDataSource(this, Uri.parse(uriStr), null);
+        } else {
+            extractor.setDataSource(uriStr);
+        }
+    }
+
+    private String extractWaveformNative(String uriStr, int requestedBuckets) {
+        if (uriStr == null || uriStr.isEmpty()) return null;
+        MediaExtractor extractor = new MediaExtractor();
+        MediaCodec codec = null;
+        try {
+            configureExtractorSource(extractor, uriStr);
+            int audioTrackIdx = -1;
+            MediaFormat format = null;
+            String mime = null;
+            for (int i = 0; i < extractor.getTrackCount(); i++) {
+                MediaFormat f = extractor.getTrackFormat(i);
+                String m = f.getString(MediaFormat.KEY_MIME);
+                if (m != null && m.startsWith("audio/")) {
+                    audioTrackIdx = i;
+                    format = f;
+                    mime = m;
+                    break;
+                }
+            }
+            if (audioTrackIdx < 0 || format == null || mime == null) return null;
+
+            extractor.selectTrack(audioTrackIdx);
+            long durationUs = format.containsKey(MediaFormat.KEY_DURATION)
+                    ? format.getLong(MediaFormat.KEY_DURATION) : 0L;
+            if (durationUs <= 0L) return null;
+            double durationSec = durationUs / 1_000_000.0;
+
+            int buckets = Math.max(120, Math.min(requestedBuckets > 0 ? requestedBuckets : 720, 900));
+            double[] peaks = new double[buckets];
+            ArrayList<Double> transientList = new ArrayList<>();
+
+            codec = MediaCodec.createDecoderByType(mime);
+            codec.configure(format, null, null, 0);
+            codec.start();
+
+            int sampleRate = format.containsKey(MediaFormat.KEY_SAMPLE_RATE)
+                    ? format.getInteger(MediaFormat.KEY_SAMPLE_RATE) : 44100;
+            int channels = format.containsKey(MediaFormat.KEY_CHANNEL_COUNT)
+                    ? format.getInteger(MediaFormat.KEY_CHANNEL_COUNT) : 2;
+            int pcmEncoding = AudioFormat.ENCODING_PCM_16BIT;
+            if (Build.VERSION.SDK_INT >= 24 && format.containsKey(MediaFormat.KEY_PCM_ENCODING)) {
+                pcmEncoding = format.getInteger(MediaFormat.KEY_PCM_ENCODING);
+            }
+
+            MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
+            boolean useSeekSampling = durationUs > 10L * 60L * 1_000_000L; // > 10 min
+
+            if (useSeekSampling) {
+                int stepBuckets = Math.min(buckets, 420);
+                for (int s = 0; s < stepBuckets; s++) {
+                    long targetUs = (long) ((s / (double) stepBuckets) * durationUs);
+                    extractor.seekTo(targetUs, MediaExtractor.SEEK_TO_CLOSEST_SYNC);
+                    codec.flush();
+                    double localMax = 0.0;
+                    boolean gotSamples = false;
+                    int spins = 0;
+                    while (!gotSamples && spins < 32) {
+                        spins++;
+                        int inIdx = codec.dequeueInputBuffer(5000);
+                        if (inIdx >= 0) {
+                            ByteBuffer inBuf = codec.getInputBuffer(inIdx);
+                            int sz = inBuf != null ? extractor.readSampleData(inBuf, 0) : -1;
+                            if (sz < 0) {
+                                codec.queueInputBuffer(inIdx, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM);
+                            } else {
+                                codec.queueInputBuffer(inIdx, 0, sz, extractor.getSampleTime(), 0);
+                                extractor.advance();
+                            }
+                        }
+                        int outIdx = codec.dequeueOutputBuffer(info, 5000);
+                        if (outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                            MediaFormat outFmt = codec.getOutputFormat();
+                            if (outFmt.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
+                                channels = Math.max(1, outFmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT));
+                            }
+                            if (Build.VERSION.SDK_INT >= 24 && outFmt.containsKey(MediaFormat.KEY_PCM_ENCODING)) {
+                                pcmEncoding = outFmt.getInteger(MediaFormat.KEY_PCM_ENCODING);
+                            }
+                        } else if (outIdx >= 0) {
+                            ByteBuffer outBuf = codec.getOutputBuffer(outIdx);
+                            if (outBuf != null && info.size > 0) {
+                                localMax = Math.max(localMax, scanBufferPeak(outBuf, info, channels, pcmEncoding));
+                                gotSamples = true;
+                            }
+                            codec.releaseOutputBuffer(outIdx, false);
+                            if ((info.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) break;
+                        }
+                    }
+                    int b0 = (int) Math.floor((s / (double) stepBuckets) * buckets);
+                    int b1 = Math.min(buckets, (int) Math.ceil(((s + 1) / (double) stepBuckets) * buckets));
+                    for (int b = b0; b < b1; b++) {
+                        peaks[b] = Math.max(peaks[b], localMax);
+                    }
+                }
+            } else {
+                // Sequential streaming pass (< 1 MB RAM) computing peaks + 25ms energy windows
+                int winFrames = Math.max(64, (int) (sampleRate * 0.025));
+                int maxWindows = (int) Math.ceil(durationSec / 0.025) + 64;
+                float[] energies = new float[Math.min(maxWindows, 40000)];
+                int winCount = 0;
+                double winSumSq = 0.0;
+                int winFrameAcc = 0;
+                long totalFramesSeen = 0;
+                boolean inputDone = false;
+                boolean outputDone = false;
+                long deadlineMs = System.currentTimeMillis() + 12000L;
+
+                while (!outputDone && System.currentTimeMillis() < deadlineMs) {
+                    if (!inputDone) {
+                        int inIdx = codec.dequeueInputBuffer(8000);
+                        if (inIdx >= 0) {
+                            ByteBuffer inBuf = codec.getInputBuffer(inIdx);
+                            int sz = inBuf != null ? extractor.readSampleData(inBuf, 0) : -1;
+                            if (sz < 0) {
+                                codec.queueInputBuffer(inIdx, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM);
+                                inputDone = true;
+                            } else {
+                                codec.queueInputBuffer(inIdx, 0, sz, extractor.getSampleTime(), 0);
+                                extractor.advance();
+                            }
+                        }
+                    }
+                    int outIdx = codec.dequeueOutputBuffer(info, 8000);
+                    if (outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                        MediaFormat outFmt = codec.getOutputFormat();
+                        if (outFmt.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
+                            sampleRate = Math.max(8000, outFmt.getInteger(MediaFormat.KEY_SAMPLE_RATE));
+                            winFrames = Math.max(64, (int) (sampleRate * 0.025));
+                        }
+                        if (outFmt.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
+                            channels = Math.max(1, outFmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT));
+                        }
+                        if (Build.VERSION.SDK_INT >= 24 && outFmt.containsKey(MediaFormat.KEY_PCM_ENCODING)) {
+                            pcmEncoding = outFmt.getInteger(MediaFormat.KEY_PCM_ENCODING);
+                        }
+                    } else if (outIdx >= 0) {
+                        ByteBuffer outBuf = codec.getOutputBuffer(outIdx);
+                        if (outBuf != null && info.size > 0) {
+                            outBuf.position(info.offset);
+                            outBuf.limit(info.offset + info.size);
+                            outBuf.order(ByteOrder.LITTLE_ENDIAN);
+                            boolean isFloat = pcmEncoding == AudioFormat.ENCODING_PCM_FLOAT;
+                            int bytesPerSample = isFloat ? 4 : 2;
+                            int frameBytes = bytesPerSample * Math.max(1, channels);
+                            int frames = info.size / frameBytes;
+
+                            for (int f = 0; f < frames; f += 4) {
+                                float sample;
+                                if (isFloat) {
+                                    sample = outBuf.getFloat(info.offset + f * frameBytes);
+                                } else {
+                                    sample = outBuf.getShort(info.offset + f * frameBytes) / 32768.0f;
+                                }
+                                float absS = Math.abs(sample);
+                                double timeSec = (totalFramesSeen + f) / (double) sampleRate;
+                                int bucket = Math.min(buckets - 1, Math.max(0, (int) ((timeSec / durationSec) * buckets)));
+                                if (absS > peaks[bucket]) peaks[bucket] = absS;
+
+                                winSumSq += sample * sample;
+                                winFrameAcc += 4;
+                                if (winFrameAcc >= winFrames) {
+                                    if (winCount < energies.length) {
+                                        energies[winCount++] = (float) Math.sqrt(winSumSq / Math.max(1, winFrameAcc / 4));
+                                    }
+                                    winSumSq = 0.0;
+                                    winFrameAcc = 0;
+                                }
+                            }
+                            totalFramesSeen += frames;
+                        }
+                        codec.releaseOutputBuffer(outIdx, false);
+                        if ((info.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
+                            outputDone = true;
+                        }
+                    }
+                }
+
+                if (winCount > 6) {
+                    float[] flux = new float[winCount];
+                    for (int w = 1; w < winCount; w++) {
+                        float diff = energies[w] - energies[w - 1];
+                        flux[w] = Math.max(0f, diff);
+                    }
+                    double lastT = -1.0;
+                    for (int w = 2; w < winCount - 2; w++) {
+                        float avg = 0f;
+                        int cnt = 0;
+                        int lo = Math.max(0, w - 12);
+                        int hi = Math.min(winCount - 1, w + 12);
+                        for (int k = lo; k <= hi; k++) {
+                            avg += flux[k];
+                            cnt++;
+                        }
+                        avg /= Math.max(1, cnt);
+                        float cur = flux[w];
+                        double t = (w * winFrames) / (double) sampleRate;
+                        if (cur >= flux[w - 1] && cur >= flux[w + 1]
+                                && cur > avg * 2.05f && cur > 0.035f && t - lastT >= 0.22) {
+                            transientList.add(Math.round(t * 1000.0) / 1000.0);
+                            lastT = t;
+                        }
+                    }
+                }
+            }
+
+            double maxPeak = 0.001;
+            for (double p : peaks) {
+                if (p > maxPeak) maxPeak = p;
+            }
+            JSONArray peaksJson = new JSONArray();
+            for (double p : peaks) {
+                peaksJson.put(Math.round((p / maxPeak) * 10000.0) / 10000.0);
+            }
+            JSONArray transientsJson = new JSONArray();
+            for (Double t : transientList) {
+                transientsJson.put(t);
+            }
+            JSONObject out = new JSONObject();
+            out.put("peaks", peaksJson);
+            out.put("transients", transientsJson);
+            out.put("duration", durationSec);
+            return out.toString();
+        } catch (Exception e) {
+            return null;
+        } finally {
+            if (codec != null) {
+                try {
+                    codec.stop();
+                } catch (Exception ignored) {
+                }
+                try {
+                    codec.release();
+                } catch (Exception ignored) {
+                }
+            }
+            try {
+                extractor.release();
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
+    private static double scanBufferPeak(
+            ByteBuffer buf,
+            MediaCodec.BufferInfo info,
+            int channels,
+            int pcmEncoding
+    ) {
+        buf.position(info.offset);
+        buf.limit(info.offset + info.size);
+        buf.order(ByteOrder.LITTLE_ENDIAN);
+        boolean isFloat = pcmEncoding == AudioFormat.ENCODING_PCM_FLOAT;
+        int bytesPerSample = isFloat ? 4 : 2;
+        int frameBytes = bytesPerSample * Math.max(1, channels);
+        int frames = info.size / frameBytes;
+        double max = 0.0;
+        for (int f = 0; f < frames; f += 4) {
+            double s = isFloat
+                    ? Math.abs(buf.getFloat(info.offset + f * frameBytes))
+                    : Math.abs(buf.getShort(info.offset + f * frameBytes) / 32768.0);
+            if (s > max) max = s;
+        }
+        return max;
+    }
+
+    private String exportAudioCutNative(
+            String sourceUriStr,
+            String fileName,
+            String title,
+            double startSec,
+            double endSec,
+            double fadeInSec,
+            double fadeOutSec,
+            boolean bakeSpeed,
+            double speed
+    ) {
+        JSONObject res = new JSONObject();
+        MediaExtractor extractor = new MediaExtractor();
+        MediaCodec codec = null;
+        File tmpPcm = new File(getCacheDir(), "goatex_cut_" + System.currentTimeMillis() + ".pcm");
+
+        try {
+            emitExportProgress(5);
+            configureExtractorSource(extractor, sourceUriStr);
+            int audioTrackIdx = -1;
+            MediaFormat format = null;
+            String mime = null;
+            for (int i = 0; i < extractor.getTrackCount(); i++) {
+                MediaFormat f = extractor.getTrackFormat(i);
+                String m = f.getString(MediaFormat.KEY_MIME);
+                if (m != null && m.startsWith("audio/")) {
+                    audioTrackIdx = i;
+                    format = f;
+                    mime = m;
+                    break;
+                }
+            }
+            if (audioTrackIdx < 0 || format == null || mime == null) {
+                throw new IOException("Piste audio introuvable.");
+            }
+            extractor.selectTrack(audioTrackIdx);
+
+            double clampedStart = Math.max(0.0, startSec);
+            double clampedEnd = Math.max(clampedStart + 0.15, endSec);
+            long startUs = (long) (clampedStart * 1_000_000.0);
+            long endUs = (long) (clampedEnd * 1_000_000.0);
+
+            int sampleRate = format.containsKey(MediaFormat.KEY_SAMPLE_RATE)
+                    ? format.getInteger(MediaFormat.KEY_SAMPLE_RATE) : 44100;
+            int srcChannels = format.containsKey(MediaFormat.KEY_CHANNEL_COUNT)
+                    ? Math.max(1, format.getInteger(MediaFormat.KEY_CHANNEL_COUNT)) : 2;
+            int channels = Math.min(2, srcChannels);
+            int pcmEncoding = AudioFormat.ENCODING_PCM_16BIT;
+            if (Build.VERSION.SDK_INT >= 24 && format.containsKey(MediaFormat.KEY_PCM_ENCODING)) {
+                pcmEncoding = format.getInteger(MediaFormat.KEY_PCM_ENCODING);
+            }
+
+            codec = MediaCodec.createDecoderByType(mime);
+            codec.configure(format, null, null, 0);
+            codec.start();
+
+            extractor.seekTo(Math.max(0L, startUs - 150_000L), MediaExtractor.SEEK_TO_PREVIOUS_SYNC);
+
+            double rate = bakeSpeed ? Math.max(0.25, Math.min(3.0, speed)) : 1.0;
+            boolean applySpeed = Math.abs(rate - 1.0) > 0.005;
+            double speedPhase = 0.0;
+            long totalOutFrames = 0L;
+
+            try (BufferedOutputStream pcmOut = new BufferedOutputStream(new FileOutputStream(tmpPcm), 32768)) {
+                MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
+                boolean inputDone = false;
+                boolean outputDone = false;
+                byte[] frameBytesOut = new byte[4];
+                int lastPct = 5;
+
+                while (!outputDone) {
+                    if (!inputDone) {
+                        int inIdx = codec.dequeueInputBuffer(10000);
+                        if (inIdx >= 0) {
+                            ByteBuffer inBuf = codec.getInputBuffer(inIdx);
+                            int sz = inBuf != null ? extractor.readSampleData(inBuf, 0) : -1;
+                            long pts = extractor.getSampleTime();
+                            if (sz < 0 || pts > endUs + 200_000L) {
+                                codec.queueInputBuffer(inIdx, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM);
+                                inputDone = true;
+                            } else {
+                                codec.queueInputBuffer(inIdx, 0, sz, pts, 0);
+                                extractor.advance();
+                            }
+                        }
+                    }
+
+                    int outIdx = codec.dequeueOutputBuffer(info, 10000);
+                    if (outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                        MediaFormat outFmt = codec.getOutputFormat();
+                        if (outFmt.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
+                            sampleRate = Math.max(8000, outFmt.getInteger(MediaFormat.KEY_SAMPLE_RATE));
+                        }
+                        if (outFmt.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
+                            srcChannels = Math.max(1, outFmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT));
+                            if (totalOutFrames == 0L) {
+                                channels = Math.min(2, srcChannels);
+                            }
+                        }
+                        if (Build.VERSION.SDK_INT >= 24 && outFmt.containsKey(MediaFormat.KEY_PCM_ENCODING)) {
+                            pcmEncoding = outFmt.getInteger(MediaFormat.KEY_PCM_ENCODING);
+                        }
+                    } else if (outIdx >= 0) {
+                        ByteBuffer outBuf = codec.getOutputBuffer(outIdx);
+                        if (outBuf != null && info.size > 0) {
+                            outBuf.position(info.offset);
+                            outBuf.limit(info.offset + info.size);
+                            outBuf.order(ByteOrder.LITTLE_ENDIAN);
+                            boolean isFloat = pcmEncoding == AudioFormat.ENCODING_PCM_FLOAT;
+                            int bps = isFloat ? 4 : 2;
+                            int srcFrameBytes = bps * srcChannels;
+                            int frames = info.size / srcFrameBytes;
+                            double bufDurUs = (frames * 1_000_000.0) / sampleRate;
+
+                            if (info.presentationTimeUs + (long) bufDurUs >= startUs && info.presentationTimeUs <= endUs) {
+                                int firstF = 0;
+                                if (info.presentationTimeUs < startUs) {
+                                    firstF = (int) Math.ceil(((startUs - info.presentationTimeUs) / 1_000_000.0) * sampleRate);
+                                }
+                                int lastF = frames;
+                                if (info.presentationTimeUs + (long) bufDurUs > endUs) {
+                                    lastF = Math.min(frames, (int) Math.floor(((endUs - info.presentationTimeUs) / 1_000_000.0) * sampleRate));
+                                }
+
+                                if (firstF < lastF) {
+                                    if (!applySpeed) {
+                                        for (int f = firstF; f < lastF; f++) {
+                                            int baseOff = info.offset + f * srcFrameBytes;
+                                            for (int c = 0; c < channels; c++) {
+                                                int srcChIdx = Math.min(c, srcChannels - 1);
+                                                short pcm16 = readSampleAsShort(outBuf, baseOff + srcChIdx * bps, isFloat);
+                                                frameBytesOut[c * 2] = (byte) (pcm16 & 0xFF);
+                                                frameBytesOut[c * 2 + 1] = (byte) ((pcm16 >> 8) & 0xFF);
+                                            }
+                                            pcmOut.write(frameBytesOut, 0, channels * 2);
+                                            totalOutFrames++;
+                                        }
+                                    } else {
+                                        double pos = firstF + speedPhase;
+                                        while (pos < lastF - 1) {
+                                            int idx0 = (int) pos;
+                                            double frac = pos - idx0;
+                                            int off0 = info.offset + idx0 * srcFrameBytes;
+                                            int off1 = info.offset + (idx0 + 1) * srcFrameBytes;
+                                            for (int c = 0; c < channels; c++) {
+                                                int srcChIdx = Math.min(c, srcChannels - 1);
+                                                double s0 = readSampleAsShort(outBuf, off0 + srcChIdx * bps, isFloat);
+                                                double s1 = readSampleAsShort(outBuf, off1 + srcChIdx * bps, isFloat);
+                                                int val = (int) Math.round(s0 + (s1 - s0) * frac);
+                                                short pcm16 = (short) Math.max(-32768, Math.min(32767, val));
+                                                frameBytesOut[c * 2] = (byte) (pcm16 & 0xFF);
+                                                frameBytesOut[c * 2 + 1] = (byte) ((pcm16 >> 8) & 0xFF);
+                                            }
+                                            pcmOut.write(frameBytesOut, 0, channels * 2);
+                                            totalOutFrames++;
+                                            pos += rate;
+                                        }
+                                        speedPhase = pos - lastF;
+                                        if (speedPhase < 0) speedPhase = 0;
+                                    }
+                                }
+                            }
+
+                            int pct = 10 + (int) Math.min(65, ((Math.max(0, info.presentationTimeUs - startUs)) * 65.0) / Math.max(1.0, endUs - startUs));
+                            if (pct >= lastPct + 6) {
+                                lastPct = pct;
+                                emitExportProgress(pct);
+                            }
+                            if (info.presentationTimeUs > endUs) {
+                                outputDone = true;
+                            }
+                        }
+                        codec.releaseOutputBuffer(outIdx, false);
+                        if ((info.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
+                            outputDone = true;
+                        }
+                    }
+                }
+            }
+
+            if (totalOutFrames <= 0) {
+                throw new IOException("Aucun échantillon audio extrait dans l'intervalle.");
+            }
+            emitExportProgress(80);
+
+            int blockAlign = channels * 2;
+            long dataSize = totalOutFrames * blockAlign;
+            double outDurSec = totalOutFrames / (double) sampleRate;
+            long fadeInFrames = fadeInSec > 0.01 ? (long) (Math.min(fadeInSec, outDurSec * 0.45) * sampleRate) : 0L;
+            long fadeOutFrames = fadeOutSec > 0.01 ? (long) (Math.min(fadeOutSec, outDurSec * 0.45) * sampleRate) : 0L;
+            long fadeOutStartFrame = Math.max(0L, totalOutFrames - fadeOutFrames);
+
+            String safeBase = sanitizeFileName(fileName);
+            String fullFileName = safeBase + "_" + (System.currentTimeMillis() % 100000) + ".wav";
+            Uri savedUri;
+
+            if (Build.VERSION.SDK_INT >= 29) {
+                ContentValues cv = new ContentValues();
+                cv.put(MediaStore.Audio.Media.DISPLAY_NAME, fullFileName);
+                cv.put(MediaStore.Audio.Media.TITLE, title != null && !title.isEmpty() ? title : safeBase);
+                cv.put(MediaStore.Audio.Media.ALBUM, "Clips Exportés — GOATEX MUSIC");
+                cv.put(MediaStore.Audio.Media.MIME_TYPE, "audio/wav");
+                cv.put(MediaStore.Audio.Media.RELATIVE_PATH, Environment.DIRECTORY_MUSIC + "/GOATEX Clips");
+                cv.put(MediaStore.Audio.Media.IS_PENDING, 1);
+
+                ContentResolver cr = getContentResolver();
+                savedUri = cr.insert(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, cv);
+                if (savedUri == null) throw new IOException("Insertion MediaStore échouée.");
+
+                try (OutputStream rawOs = cr.openOutputStream(savedUri)) {
+                    if (rawOs == null) throw new IOException("Flux de sortie introuvable.");
+                    writeWavWithFades(rawOs, tmpPcm, channels, sampleRate, dataSize, totalOutFrames, fadeInFrames, fadeOutFrames, fadeOutStartFrame);
+                }
+                cv.clear();
+                cv.put(MediaStore.Audio.Media.IS_PENDING, 0);
+                cr.update(savedUri, cv, null, null);
+            } else {
+                File dir = new File(getExternalFilesDir(Environment.DIRECTORY_MUSIC), "GOATEX Clips");
+                if (!dir.exists()) dir.mkdirs();
+                File outFile = new File(dir, fullFileName);
+                try (OutputStream rawOs = new FileOutputStream(outFile)) {
+                    writeWavWithFades(rawOs, tmpPcm, channels, sampleRate, dataSize, totalOutFrames, fadeInFrames, fadeOutFrames, fadeOutStartFrame);
+                }
+                savedUri = Uri.fromFile(outFile);
+            }
+
+            emitExportProgress(98);
+            JSONObject track = inspectUriToTrackJson(savedUri, true);
+            if (track != null && title != null && !title.trim().isEmpty()) {
+                track.put("title", title.trim());
+            }
+            emitExportProgress(100);
+
+            res.put("success", true);
+            res.put("outputPath", savedUri.toString());
+            if (track != null) res.put("track", track);
+            return res.toString();
+        } catch (Exception e) {
+            try {
+                res.put("success", false);
+                res.put("error", e.getMessage() != null ? e.getMessage() : "Échec de découpage natif");
+            } catch (Exception ignored) {
+            }
+            return res.toString();
+        } finally {
+            if (codec != null) {
+                try {
+                    codec.stop();
+                } catch (Exception ignored) {
+                }
+                try {
+                    codec.release();
+                } catch (Exception ignored) {
+                }
+            }
+            try {
+                extractor.release();
+            } catch (Exception ignored) {
+            }
+            if (tmpPcm.exists()) tmpPcm.delete();
+        }
+    }
+
+    private static short readSampleAsShort(ByteBuffer buf, int offset, boolean isFloat) {
+        if (isFloat) {
+            float f = Math.max(-1.0f, Math.min(1.0f, buf.getFloat(offset)));
+            return (short) (f < 0 ? f * 32768.0f : f * 32767.0f);
+        }
+        return buf.getShort(offset);
+    }
+
+    private static void writeWavWithFades(
+            OutputStream rawOs,
+            File tmpPcm,
+            int channels,
+            int sampleRate,
+            long dataSize,
+            long totalFrames,
+            long fadeInFrames,
+            long fadeOutFrames,
+            long fadeOutStartFrame
+    ) throws IOException {
+        BufferedOutputStream bos = new BufferedOutputStream(rawOs, 32768);
+        int blockAlign = channels * 2;
+        int byteRate = sampleRate * blockAlign;
+        ByteBuffer hdr = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN);
+        hdr.put(new byte[]{'R', 'I', 'F', 'F'});
+        hdr.putInt((int) (36L + dataSize));
+        hdr.put(new byte[]{'W', 'A', 'V', 'E', 'f', 'm', 't', ' '});
+        hdr.putInt(16);
+        hdr.putShort((short) 1);
+        hdr.putShort((short) channels);
+        hdr.putInt(sampleRate);
+        hdr.putInt(byteRate);
+        hdr.putShort((short) blockAlign);
+        hdr.putShort((short) 16);
+        hdr.put(new byte[]{'d', 'a', 't', 'a'});
+        hdr.putInt((int) dataSize);
+        bos.write(hdr.array());
+
+        byte[] chunk = new byte[16384 - (16384 % blockAlign)];
+        long frameIdx = 0L;
+        try (FileInputStream fis = new FileInputStream(tmpPcm)) {
+            int n;
+            while ((n = fis.read(chunk)) > 0) {
+                int valid = n - (n % blockAlign);
+                if (fadeInFrames > 0 || fadeOutFrames > 0) {
+                    for (int pos = 0; pos < valid; pos += blockAlign) {
+                        double gain = 1.0;
+                        if (fadeInFrames > 0 && frameIdx < fadeInFrames) {
+                            gain *= frameIdx / (double) fadeInFrames;
+                        }
+                        if (fadeOutFrames > 0 && frameIdx >= fadeOutStartFrame) {
+                            double rem = Math.max(0.0, totalFrames - frameIdx);
+                            gain *= rem / (double) fadeOutFrames;
+                        }
+                        if (gain < 0.9999) {
+                            for (int c = 0; c < channels; c++) {
+                                int lo = chunk[pos + c * 2] & 0xFF;
+                                int hi = chunk[pos + c * 2 + 1];
+                                short s = (short) ((hi << 8) | lo);
+                                short scaled = (short) Math.round(s * gain);
+                                chunk[pos + c * 2] = (byte) (scaled & 0xFF);
+                                chunk[pos + c * 2 + 1] = (byte) ((scaled >> 8) & 0xFF);
+                            }
+                        }
+                        frameIdx++;
+                    }
+                }
+                bos.write(chunk, 0, valid);
+            }
+        }
+        bos.flush();
+    }
+
     private WebResourceResponse serveLocalAudio(String audioUriStr, Map<String, String> reqHeaders) {
         Map<String, String> headers = new HashMap<>();
         headers.put("Access-Control-Allow-Origin", "*");
         headers.put("Accept-Ranges", "bytes");
-        headers.put("Cache-Control", "no-cache");
+        headers.put("Cache-Control", "private, max-age=30");
 
         if (audioUriStr == null || audioUriStr.isEmpty()) {
             return new WebResourceResponse("text/plain", "UTF-8", 400, "Bad Request", headers, new ByteArrayInputStream(new byte[0]));
         }
 
+        AssetFileDescriptor afdToClose = null;
+        InputStream rawStream = null;
         try {
             String mime = guessAudioMime(audioUriStr, getContentResolver());
-            InputStream rawStream;
             long totalLength;
 
             if (audioUriStr.startsWith("content://") || audioUriStr.startsWith("file://")) {
                 Uri targetUri = Uri.parse(audioUriStr);
                 AssetFileDescriptor afd = getContentResolver().openAssetFileDescriptor(targetUri, "r");
                 if (afd == null) throw new IOException("Cannot open URI");
+                afdToClose = afd;
                 totalLength = afd.getLength();
-                rawStream = afd.createInputStream();
+                if (totalLength < 0) {
+                    ParcelFileDescriptor pfd = afd.getParcelFileDescriptor();
+                    if (pfd != null) totalLength = pfd.getStatSize();
+                }
                 if (totalLength < 0) {
                     totalLength = queryFileSize(targetUri);
                 }
+                rawStream = afd.createInputStream();
+                afdToClose = null; // AutoCloseInputStream owns afd now
             } else {
                 File f = new File(audioUriStr);
                 totalLength = f.length();
@@ -1315,24 +2181,40 @@ public class MainActivity extends Activity {
             if (rangeHeader != null && totalLength > 0 && rangeHeader.startsWith("bytes=")) {
                 String spec = rangeHeader.substring(6).split(",")[0].trim();
                 String[] parts = spec.split("-", -1);
-                long start = parts[0].isEmpty() ? 0 : Long.parseLong(parts[0]);
-                long end = (parts.length > 1 && !parts[1].isEmpty())
-                        ? Math.min(Long.parseLong(parts[1]), totalLength - 1)
-                        : totalLength - 1;
+                long start;
+                long end;
+                if (parts[0].isEmpty() && parts.length > 1 && !parts[1].isEmpty()) {
+                    long suffix = Long.parseLong(parts[1]);
+                    start = Math.max(0L, totalLength - suffix);
+                    end = totalLength - 1L;
+                } else {
+                    start = parts[0].isEmpty() ? 0L : Long.parseLong(parts[0]);
+                    end = (parts.length > 1 && !parts[1].isEmpty())
+                            ? Math.min(Long.parseLong(parts[1]), totalLength - 1L)
+                            : totalLength - 1L;
+                }
                 if (start > end || start >= totalLength) {
                     rawStream.close();
                     headers.put("Content-Range", "bytes */" + totalLength);
                     return new WebResourceResponse(mime, null, 416, "Range Not Satisfiable", headers, new ByteArrayInputStream(new byte[0]));
                 }
 
-                long toSkip = start;
-                while (toSkip > 0) {
-                    long skipped = rawStream.skip(toSkip);
-                    if (skipped <= 0) {
-                        if (rawStream.read() == -1) break;
-                        toSkip--;
+                if (start > 0) {
+                    if (rawStream instanceof FileInputStream) {
+                        ((FileInputStream) rawStream).getChannel().position(start);
                     } else {
-                        toSkip -= skipped;
+                        byte[] skipBuf = new byte[8192];
+                        long toSkip = start;
+                        while (toSkip > 0) {
+                            long skipped = rawStream.skip(toSkip);
+                            if (skipped > 0) {
+                                toSkip -= skipped;
+                            } else {
+                                int r = rawStream.read(skipBuf, 0, (int) Math.min(skipBuf.length, toSkip));
+                                if (r <= 0) break;
+                                toSkip -= r;
+                            }
+                        }
                     }
                 }
 
@@ -1354,6 +2236,18 @@ public class MainActivity extends Activity {
             }
             return new WebResourceResponse(mime, null, 200, "OK", headers, rawStream);
         } catch (Exception e) {
+            if (rawStream != null) {
+                try {
+                    rawStream.close();
+                } catch (Exception ignored) {
+                }
+            }
+            if (afdToClose != null) {
+                try {
+                    afdToClose.close();
+                } catch (Exception ignored) {
+                }
+            }
             return new WebResourceResponse("text/plain", "UTF-8", 404, "Audio Not Found", headers, new ByteArrayInputStream(new byte[0]));
         }
     }

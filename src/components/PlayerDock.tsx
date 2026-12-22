@@ -50,8 +50,7 @@ export const PlayerDock: React.FC = () => {
   const resolvedTheme = useStudioStore((s) => s.resolvedTheme);
 
   const togglePlay = useStudioStore((s) => s.togglePlay);
-  const playTrack = useStudioStore((s) => s.playTrack);
-  const playGhostClip = useStudioStore((s) => s.playGhostClip);
+  const playQueueIndex = useStudioStore((s) => s.playQueueIndex);
   const nextTrack = useStudioStore((s) => s.nextTrack);
   const prevTrack = useStudioStore((s) => s.prevTrack);
   const seek = useStudioStore((s) => s.seek);
@@ -100,45 +99,58 @@ export const PlayerDock: React.FC = () => {
     return () => window.removeEventListener('mousedown', onDown);
   }, [speedOpen, queueOpen]);
 
-  // Subtle 60fps Stereo VU Meter (adaptive to light/dark theme)
+  // Subtle 60fps Stereo VU Meter (adaptive to light/dark theme, paused when idle)
   useEffect(() => {
+    const drawFrame = (holdL: number, holdR: number, peakL: number, peakR: number) => {
+      const canvas = vuCanvasRef.current;
+      if (!canvas) return;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+      const w = canvas.width;
+      const h = canvas.height;
+      ctx.clearRect(0, 0, w, h);
+      const offColor = resolvedTheme === 'dark' ? 'rgba(255,255,255,0.1)' : 'rgba(15,26,42,0.12)';
+      const drawRow = (level: number, peak: number, y: number) => {
+        const segs = 16;
+        const sw = w / segs;
+        const lit = Math.round(level * segs);
+        const pk = Math.min(segs - 1, Math.floor(peak * segs));
+        for (let i = 0; i < segs; i++) {
+          const r = i / segs;
+          const col = r > 0.85 ? '#EF4444' : r > 0.65 ? '#F59E0B' : '#2F7BFF';
+          ctx.fillStyle = i < lit || (peak > 0.04 && i === pk) ? col : offColor;
+          ctx.fillRect(i * sw, y, Math.max(2, sw - 1.5), 5);
+        }
+      };
+      drawRow(holdL, peakL, 2);
+      drawRow(holdR, peakR, 10);
+    };
+
+    if (!isPlaying) {
+      drawFrame(0, 0, 0, 0);
+      return;
+    }
+
     let raf = 0;
     let holdL = 0;
     let holdR = 0;
     const draw = () => {
-      const canvas = vuCanvasRef.current;
-      if (canvas) {
-        const ctx = canvas.getContext('2d');
-        if (ctx) {
-          const w = canvas.width;
-          const h = canvas.height;
-          ctx.clearRect(0, 0, w, h);
-          const m = audioEngine.getMeters();
-          holdL = Math.max(m.leftRms, holdL * 0.91);
-          holdR = Math.max(m.rightRms, holdR * 0.91);
-
-          const offColor = resolvedTheme === 'dark' ? 'rgba(255,255,255,0.1)' : 'rgba(15,26,42,0.12)';
-          const drawRow = (level: number, peak: number, y: number) => {
-            const segs = 16;
-            const sw = w / segs;
-            const lit = Math.round(level * segs);
-            const pk = Math.min(segs - 1, Math.floor(peak * segs));
-            for (let i = 0; i < segs; i++) {
-              const r = i / segs;
-              const col = r > 0.85 ? '#EF4444' : r > 0.65 ? '#F59E0B' : '#2F7BFF';
-              ctx.fillStyle = i < lit || (peak > 0.04 && i === pk) ? col : offColor;
-              ctx.fillRect(i * sw, y, Math.max(2, sw - 1.5), 5);
-            }
-          };
-          drawRow(holdL, m.leftPeak, 2);
-          drawRow(holdR, m.rightPeak, 10);
-        }
-      }
+      const m = audioEngine.getMeters();
+      holdL = Math.max(m.leftRms, holdL * 0.91);
+      holdR = Math.max(m.rightRms, holdR * 0.91);
+      drawFrame(holdL, holdR, m.leftPeak, m.rightPeak);
       raf = requestAnimationFrame(draw);
     };
     raf = requestAnimationFrame(draw);
     return () => cancelAnimationFrame(raf);
-  }, [resolvedTheme]);
+  }, [resolvedTheme, isPlaying]);
+
+  const scrubFromClientX = (el: HTMLDivElement, clientX: number) => {
+    if (!duration) return;
+    const rect = el.getBoundingClientRect();
+    const ratio = clamp((clientX - rect.left) / Math.max(1, rect.width), 0, 1);
+    seek(ratio * duration);
+  };
 
   const progressPct = duration > 0 ? clamp((currentTime / duration) * 100, 0, 100) : 0;
 
@@ -173,22 +185,29 @@ export const PlayerDock: React.FC = () => {
         </div>
       )}
 
-      {/* Interactive Hover-Thickening Scrub Progress Strip */}
+      {/* Interactive Hover-Thickening Scrub Progress Strip (supports mouse & touch drag) */}
       <div
-        onClick={(e) => {
+        onPointerDown={(e) => {
           if (!duration) return;
-          const rect = e.currentTarget.getBoundingClientRect();
-          const ratio = clamp((e.clientX - rect.left) / rect.width, 0, 1);
-          seek(ratio * duration);
+          e.currentTarget.setPointerCapture(e.pointerId);
+          scrubFromClientX(e.currentTarget, e.clientX);
         }}
-        onMouseMove={(e) => {
+        onPointerMove={(e) => {
           if (!duration) return;
           const rect = e.currentTarget.getBoundingClientRect();
-          const ratio = clamp((e.clientX - rect.left) / rect.width, 0, 1);
+          const ratio = clamp((e.clientX - rect.left) / Math.max(1, rect.width), 0, 1);
           setHoverSeek({ ratio, time: ratio * duration });
+          if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+            seek(ratio * duration);
+          }
+        }}
+        onPointerUp={(e) => {
+          if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+            e.currentTarget.releasePointerCapture(e.pointerId);
+          }
         }}
         onMouseLeave={() => setHoverSeek(null)}
-        className="group/prog h-3 -mt-1.5 flex items-center cursor-pointer relative px-0"
+        className="group/prog touch-none h-4 -mt-2 flex items-center cursor-pointer relative px-0"
         role="slider"
         aria-label="Position de lecture"
         aria-valuemin={0}
@@ -505,8 +524,7 @@ export const PlayerDock: React.FC = () => {
                           key={`${item.trackId}-${item.ghostId || 't'}-${idx}`}
                           type="button"
                           onClick={() => {
-                            if (gh) void playGhostClip(gh.id, true);
-                            else if (tr) void playTrack(tr.id, queue);
+                            void playQueueIndex(idx);
                             setQueueOpen(false);
                           }}
                           className={`cursor-pointer w-full flex items-center gap-2 px-2.5 py-1.5 rounded-xl text-left text-xs ${

@@ -11,14 +11,18 @@ export async function extractWaveformInBrowser(
   try {
     const res = await fetch(url);
     if (!res.ok) return null;
+    const lenHeader = Number(res.headers.get('content-length') || 0);
+    // Avoid WebView OOM / freeze decoding huge lossless files on fallback path
+    if (lenHeader > 40 * 1024 * 1024) return null;
     const arrayBuf = await res.arrayBuffer();
+    if (arrayBuf.byteLength > 40 * 1024 * 1024) return null;
 
     const AudioCtx =
       window.AudioContext ||
       (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
     const ctx = new AudioCtx();
     try {
-      const audioBuf = await ctx.decodeAudioData(arrayBuf.slice(0));
+      const audioBuf = await ctx.decodeAudioData(arrayBuf);
       const ch0 = audioBuf.getChannelData(0);
       const totalSamples = ch0.length;
       const sampleRate = audioBuf.sampleRate;
@@ -128,7 +132,7 @@ export async function renderAudioCutToWavBase64(params: {
   const decodeCtx = new AudioCtx();
   let decoded: AudioBuffer;
   try {
-    decoded = await decodeCtx.decodeAudioData(arrayBuf.slice(0));
+    decoded = await decodeCtx.decodeAudioData(arrayBuf);
   } finally {
     void decodeCtx.close();
   }
@@ -220,10 +224,15 @@ function encodeAudioBufferToWav(buffer: AudioBuffer): Uint8Array {
 }
 
 function uint8ToBase64(bytes: Uint8Array): string {
-  const chunkSize = 0x8000;
+  const chunkSize = 0x2000;
   const parts: string[] = [];
   for (let i = 0; i < bytes.length; i += chunkSize) {
-    parts.push(String.fromCharCode(...bytes.subarray(i, i + chunkSize)));
+    const end = Math.min(bytes.length, i + chunkSize);
+    let s = '';
+    for (let j = i; j < end; j++) {
+      s += String.fromCharCode(bytes[j]);
+    }
+    parts.push(s);
   }
   return btoa(parts.join(''));
 }

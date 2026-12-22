@@ -30,6 +30,10 @@ type VizMode = 'hybrid' | 'radial' | 'scope';
 
 export const GoatexStage: React.FC = () => {
   const stageOpen = useStudioStore((s) => s.stageOpen);
+  return <AnimatePresence>{stageOpen && <GoatexStageInner />}</AnimatePresence>;
+};
+
+const GoatexStageInner: React.FC = () => {
   const stageTab = useStudioStore((s) => s.stageTab);
   const setStageOpen = useStudioStore((s) => s.setStageOpen);
   const setStageTab = useStudioStore((s) => s.setStageTab);
@@ -68,8 +72,7 @@ export const GoatexStage: React.FC = () => {
   const triggerInstantCapture = useStudioStore((s) => s.triggerInstantCapture);
   const saveCurrentAsGhostClip = useStudioStore((s) => s.saveCurrentAsGhostClip);
   const selectSoundMode = useStudioStore((s) => s.selectSoundMode);
-  const playTrack = useStudioStore((s) => s.playTrack);
-  const playGhostClip = useStudioStore((s) => s.playGhostClip);
+  const playQueueIndex = useStudioStore((s) => s.playQueueIndex);
 
   const [vizMode, setVizMode] = useState<VizMode>('hybrid');
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -98,24 +101,23 @@ export const GoatexStage: React.FC = () => {
   }, [lyrics, currentTime]);
 
   useEffect(() => {
-    if (stageOpen && stageTab === 'lyrics' && activeLyricRef.current) {
+    if (stageTab === 'lyrics' && activeLyricRef.current) {
       activeLyricRef.current.scrollIntoView({ behavior: 'smooth', block: 'center' });
     }
-  }, [activeLyricIdx, stageOpen, stageTab]);
+  }, [activeLyricIdx, stageTab]);
 
   // Escape key closes Stage
   useEffect(() => {
-    if (!stageOpen) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') setStageOpen(false);
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [stageOpen, setStageOpen]);
+  }, [setStageOpen]);
 
   // 60fps Acoustic Visualizer Canvas when visualizer tab is visible
   useEffect(() => {
-    if (!stageOpen || stageTab !== 'visualizer') return;
+    if (stageTab !== 'visualizer') return;
     let raf = 0;
 
     const draw = () => {
@@ -193,13 +195,11 @@ export const GoatexStage: React.FC = () => {
     };
     raf = requestAnimationFrame(draw);
     return () => cancelAnimationFrame(raf);
-  }, [stageOpen, stageTab, vizMode, artworkRgb]);
+  }, [stageTab, vizMode, artworkRgb]);
 
   const progressPct = duration > 0 ? clamp((currentTime / duration) * 100, 0, 100) : 0;
 
   return (
-    <AnimatePresence>
-      {stageOpen && (
         <motion.div
           initial={{ opacity: 0, y: 28 }}
           animate={{ opacity: 1, y: 0 }}
@@ -330,15 +330,26 @@ export const GoatexStage: React.FC = () => {
                   )}
                 </div>
 
-                {/* Progress Scrubber */}
+                {/* Progress Scrubber (mouse & touch drag) */}
                 <div className="space-y-1.5">
                   <div
-                    onClick={(e) => {
+                    onPointerDown={(e) => {
                       if (!duration) return;
+                      e.currentTarget.setPointerCapture(e.pointerId);
                       const r = e.currentTarget.getBoundingClientRect();
-                      seek(clamp((e.clientX - r.left) / r.width, 0, 1) * duration);
+                      seek(clamp((e.clientX - r.left) / Math.max(1, r.width), 0, 1) * duration);
                     }}
-                    className="h-2 rounded-full bg-white/15 cursor-pointer relative overflow-hidden"
+                    onPointerMove={(e) => {
+                      if (!duration || !e.currentTarget.hasPointerCapture(e.pointerId)) return;
+                      const r = e.currentTarget.getBoundingClientRect();
+                      seek(clamp((e.clientX - r.left) / Math.max(1, r.width), 0, 1) * duration);
+                    }}
+                    onPointerUp={(e) => {
+                      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+                        e.currentTarget.releasePointerCapture(e.pointerId);
+                      }
+                    }}
+                    className="touch-none h-3 rounded-full bg-white/15 cursor-pointer relative overflow-hidden"
                   >
                     {duration > 0 && loop.enabled && loop.end > loop.start && (
                       <div
@@ -555,10 +566,7 @@ export const GoatexStage: React.FC = () => {
                         <button
                           key={`${item.trackId}-${item.ghostId || 't'}-${idx}`}
                           type="button"
-                          onClick={() => {
-                            if (gh) void playGhostClip(gh.id, true);
-                            else if (tr) void playTrack(tr.id, queue);
-                          }}
+                          onClick={() => void playQueueIndex(idx)}
                           className={`cursor-pointer w-full flex items-center gap-3 p-2.5 rounded-2xl text-left transition-colors ${
                             current ? 'bg-white/15 text-white' : 'hover:bg-white/8 text-white/75'
                           }`}
@@ -643,7 +651,5 @@ export const GoatexStage: React.FC = () => {
             </div>
           </div>
         </motion.div>
-      )}
-    </AnimatePresence>
   );
 };

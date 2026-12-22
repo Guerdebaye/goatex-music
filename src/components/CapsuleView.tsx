@@ -7,6 +7,7 @@ import {
   Repeat,
   SkipBack,
   SkipForward,
+  Sparkles,
   X,
 } from 'lucide-react';
 import { audioEngine } from '../audio/AudioEngine';
@@ -34,6 +35,8 @@ export const CapsuleView: React.FC = () => {
   const triggerInstantCapture = useStudioStore((s) => s.triggerInstantCapture);
   const setInterfaceMode = useStudioStore((s) => s.setInterfaceMode);
   const seek = useStudioStore((s) => s.seek);
+  const updateStatus = useStudioStore((s) => s.updateStatus);
+  const applyUpdate = useStudioStore((s) => s.applyUpdate);
 
   const miniCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const track = useMemo(
@@ -42,38 +45,45 @@ export const CapsuleView: React.FC = () => {
   );
 
   useEffect(() => {
+    const drawSpectrum = (active: boolean) => {
+      const canvas = miniCanvasRef.current;
+      if (!canvas) return;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+      const w = canvas.width;
+      const h = canvas.height;
+      ctx.clearRect(0, 0, w, h);
+      const fft = active ? audioEngine.getFrequencyData() : null;
+      const bars = 20;
+      const bw = w / bars;
+      for (let i = 0; i < bars; i++) {
+        const mag = fft ? (fft[i * 4] || 0) / 255 : 0;
+        const bh = Math.max(2, mag * (h - 2));
+        ctx.fillStyle =
+          mag > 0.72
+            ? resolvedTheme === 'dark'
+              ? '#38E8FF'
+              : '#0057FF'
+            : resolvedTheme === 'dark'
+              ? '#2F7BFF'
+              : '#0284C7';
+        ctx.fillRect(i * bw + 1, h - bh, Math.max(2, bw - 2), bh);
+      }
+    };
+
+    if (!isPlaying) {
+      drawSpectrum(false);
+      return;
+    }
+
     let raf = 0;
     const draw = () => {
-      const canvas = miniCanvasRef.current;
-      if (canvas) {
-        const ctx = canvas.getContext('2d');
-        if (ctx) {
-          const w = canvas.width;
-          const h = canvas.height;
-          ctx.clearRect(0, 0, w, h);
-          const fft = audioEngine.getFrequencyData();
-          const bars = 20;
-          const bw = w / bars;
-          for (let i = 0; i < bars; i++) {
-            const mag = (fft[i * 4] || 0) / 255;
-            const bh = Math.max(2, mag * (h - 2));
-            ctx.fillStyle =
-              mag > 0.72
-                ? resolvedTheme === 'dark'
-                  ? '#38E8FF'
-                  : '#0057FF'
-                : resolvedTheme === 'dark'
-                  ? '#2F7BFF'
-                  : '#0284C7';
-            ctx.fillRect(i * bw + 1, h - bh, Math.max(2, bw - 2), bh);
-          }
-        }
-      }
+      drawSpectrum(true);
       raf = requestAnimationFrame(draw);
     };
     raf = requestAnimationFrame(draw);
     return () => cancelAnimationFrame(raf);
-  }, [resolvedTheme]);
+  }, [resolvedTheme, isPlaying]);
 
   const progressPct = duration > 0 ? Math.min(100, (currentTime / duration) * 100) : 0;
 
@@ -110,6 +120,17 @@ export const CapsuleView: React.FC = () => {
         />
 
         <div className="flex items-center gap-1 app-no-drag shrink-0">
+          {updateStatus.state === 'ready' && (
+            <button
+              type="button"
+              onClick={() => void applyUpdate()}
+              title={`Mettre à jour (${updateStatus.availableVersion || 'nouvelle'})`}
+              className="cursor-pointer flex items-center gap-1 px-2 py-1 rounded-full text-[10px] font-semibold gx-btn-primary"
+            >
+              <Sparkles className="w-3 h-3" aria-hidden="true" />
+              <span>MàJ</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={() => void setInterfaceMode('studio')}
@@ -132,12 +153,23 @@ export const CapsuleView: React.FC = () => {
 
       {/* Scrub Progress */}
       <div
-        onClick={(e) => {
+        onPointerDown={(e) => {
           if (!duration) return;
+          e.currentTarget.setPointerCapture(e.pointerId);
           const rect = e.currentTarget.getBoundingClientRect();
-          seek(Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width)) * duration);
+          seek(Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width))) * duration);
         }}
-        className="app-no-drag h-1.5 w-full rounded-full bg-[var(--bg-well)] overflow-hidden cursor-pointer relative"
+        onPointerMove={(e) => {
+          if (!duration || !e.currentTarget.hasPointerCapture(e.pointerId)) return;
+          const rect = e.currentTarget.getBoundingClientRect();
+          seek(Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width))) * duration);
+        }}
+        onPointerUp={(e) => {
+          if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+            e.currentTarget.releasePointerCapture(e.pointerId);
+          }
+        }}
+        className="app-no-drag touch-none h-2 w-full rounded-full bg-[var(--bg-well)] overflow-hidden cursor-pointer relative"
       >
         {duration > 0 && loop.enabled && loop.end > loop.start && (
           <div

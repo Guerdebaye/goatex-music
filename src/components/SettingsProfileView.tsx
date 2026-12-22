@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   CheckCircle2,
   Clock,
@@ -16,6 +16,7 @@ import {
   User,
   WifiOff,
 } from 'lucide-react';
+import { isAndroidApp } from '../platform/bridge';
 import { useStudioStore } from '../store/useStudioStore';
 import type { ThemeMode } from '../types/audio';
 import { buildAlbums, buildArtists, formatListenTime } from '../utils/library';
@@ -43,6 +44,11 @@ export const SettingsProfileView: React.FC = () => {
   const rollbackOta = useStudioStore((s) => s.rollbackOta);
 
   const [nameInput, setNameInput] = useState(userName);
+  const android = isAndroidApp();
+
+  useEffect(() => {
+    setNameInput(userName);
+  }, [userName]);
 
   const albums = useMemo(() => buildAlbums(tracks), [tracks]);
   const artists = useMemo(() => buildArtists(tracks), [tracks]);
@@ -308,14 +314,16 @@ export const SettingsProfileView: React.FC = () => {
               {clipsExportDir}
             </div>
           </div>
-          <button
-            type="button"
-            onClick={() => void chooseExportDir()}
-            className="cursor-pointer gx-btn flex items-center gap-1.5 px-3.5 py-2 rounded-full text-xs font-medium shrink-0"
-          >
-            <FolderOpen className="w-3.5 h-3.5 text-[var(--accent)]" aria-hidden="true" />
-            <span>Modifier</span>
-          </button>
+          {!android && (
+            <button
+              type="button"
+              onClick={() => void chooseExportDir()}
+              className="cursor-pointer gx-btn flex items-center gap-1.5 px-3.5 py-2 rounded-full text-xs font-medium shrink-0"
+            >
+              <FolderOpen className="w-3.5 h-3.5 text-[var(--accent)]" aria-hidden="true" />
+              <span>Modifier</span>
+            </button>
+          )}
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-3 gx-well rounded-2xl p-3.5">

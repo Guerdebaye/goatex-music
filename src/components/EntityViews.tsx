@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { motion } from 'framer-motion';
 import {
   Disc3,
@@ -16,7 +16,7 @@ import {
   Sparkles,
   Trash2,
 } from 'lucide-react';
-import { getPlatform } from '../platform/bridge';
+import { getPlatform, isAndroidApp } from '../platform/bridge';
 import { useStudioStore } from '../store/useStudioStore';
 import type { GhostClip, LibraryTab, PlaylistItem, Track } from '../types/audio';
 import { buildAlbums, buildArtists, formatListenTime, getAlbumKey } from '../utils/library';
@@ -45,7 +45,24 @@ const TrackRow: React.FC<{
   const openAlbum = useStudioStore((s) => s.openAlbum);
 
   const [menuOpen, setMenuOpen] = useState(false);
+  const menuRef = useRef<HTMLDivElement | null>(null);
   const active = currentTrackId === track.id && !activeGhostId;
+  const android = isAndroidApp();
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onOutside = (e: Event) => {
+      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
+        setMenuOpen(false);
+      }
+    };
+    window.addEventListener('mousedown', onOutside);
+    window.addEventListener('touchstart', onOutside, { passive: true });
+    return () => {
+      window.removeEventListener('mousedown', onOutside);
+      window.removeEventListener('touchstart', onOutside);
+    };
+  }, [menuOpen]);
 
   const handlePlay = () =>
     void playTrack(
@@ -161,7 +178,7 @@ const TrackRow: React.FC<{
           />
         </button>
 
-        <div className="relative">
+        <div className="relative" ref={menuRef}>
           <button
             type="button"
             onClick={(e) => {
@@ -170,16 +187,13 @@ const TrackRow: React.FC<{
             }}
             aria-label="Ajouter à une playlist"
             title="Ajouter à une playlist"
-            className="cursor-pointer p-1.5 rounded-lg text-[var(--text-muted)] opacity-0 group-hover:opacity-100 hover:text-[var(--accent)] hover:bg-[var(--bg-well)]"
+            className="cursor-pointer p-1.5 rounded-lg text-[var(--text-muted)] opacity-75 md:opacity-0 md:group-hover:opacity-100 hover:text-[var(--accent)] hover:bg-[var(--bg-well)]"
           >
             <ListPlus className="w-4 h-4" aria-hidden="true" />
           </button>
 
           {menuOpen && (
-            <div
-              onMouseLeave={() => setMenuOpen(false)}
-              className="absolute right-0 top-8 w-48 gx-elevated rounded-xl p-1.5 z-40 space-y-0.5"
-            >
+            <div className="absolute right-0 top-8 w-48 gx-elevated rounded-xl p-1.5 z-40 space-y-0.5">
               {playlists.length === 0 ? (
                 <div className="px-2.5 py-2 text-[11px] text-[var(--text-muted)]">
                   Crée d’abord une playlist dans la barre latérale.
@@ -203,22 +217,24 @@ const TrackRow: React.FC<{
           )}
         </div>
 
-        <button
-          type="button"
-          onClick={() => void getPlatform().revealInFolder(track.filePath)}
-          title="Afficher le fichier sur le disque"
-          aria-label="Afficher dans le dossier"
-          className="cursor-pointer p-1.5 rounded-lg text-[var(--text-muted)] opacity-0 group-hover:opacity-100 hover:text-[var(--text-primary)]"
-        >
-          <FolderOpen className="w-3.5 h-3.5" aria-hidden="true" />
-        </button>
+        {(!android || track.isExportedClip) && (
+          <button
+            type="button"
+            onClick={() => void getPlatform().revealInFolder(track.filePath)}
+            title="Afficher le fichier sur le disque"
+            aria-label="Afficher dans le dossier"
+            className="cursor-pointer p-1.5 rounded-lg text-[var(--text-muted)] opacity-75 md:opacity-0 md:group-hover:opacity-100 hover:text-[var(--text-primary)]"
+          >
+            <FolderOpen className="w-3.5 h-3.5" aria-hidden="true" />
+          </button>
+        )}
 
         <button
           type="button"
           onClick={() => removeTrack(track.id)}
           title="Retirer de la bibliothèque"
           aria-label={`Retirer ${track.title}`}
-          className="cursor-pointer p-1.5 rounded-lg text-[var(--text-muted)] opacity-0 group-hover:opacity-100 hover:text-[var(--crimson)]"
+          className="cursor-pointer p-1.5 rounded-lg text-[var(--text-muted)] opacity-75 md:opacity-0 md:group-hover:opacity-100 hover:text-[var(--crimson)]"
         >
           <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
         </button>
@@ -239,8 +255,24 @@ const GhostClipCard: React.FC<{ ghost: GhostClip; trackMap: Map<string, Track> }
   const addItemToPlaylist = useStudioStore((s) => s.addItemToPlaylist);
 
   const [menuOpen, setMenuOpen] = useState(false);
+  const menuRef = useRef<HTMLDivElement | null>(null);
   const srcTrack = trackMap.get(ghost.trackId);
   const active = activeGhostId === ghost.id;
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onOutside = (e: Event) => {
+      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
+        setMenuOpen(false);
+      }
+    };
+    window.addEventListener('mousedown', onOutside);
+    window.addEventListener('touchstart', onOutside, { passive: true });
+    return () => {
+      window.removeEventListener('mousedown', onOutside);
+      window.removeEventListener('touchstart', onOutside);
+    };
+  }, [menuOpen]);
 
   return (
     <div
@@ -280,7 +312,7 @@ const GhostClipCard: React.FC<{ ghost: GhostClip; trackMap: Map<string, Track> }
         </div>
       </div>
 
-      <div className="flex items-center gap-0.5 shrink-0 relative">
+      <div className="flex items-center gap-0.5 shrink-0 relative" ref={menuRef}>
         <button
           type="button"
           onClick={() => toggleGhostFavorite(ghost.id)}
@@ -305,10 +337,7 @@ const GhostClipCard: React.FC<{ ghost: GhostClip; trackMap: Map<string, Track> }
         </button>
 
         {menuOpen && (
-          <div
-            onMouseLeave={() => setMenuOpen(false)}
-            className="absolute right-0 top-8 w-44 gx-elevated rounded-xl p-1.5 z-40 space-y-0.5"
-          >
+          <div className="absolute right-0 top-8 w-44 gx-elevated rounded-xl p-1.5 z-40 space-y-0.5">
             {playlists.length === 0 ? (
               <div className="px-2 py-1.5 text-[11px] text-[var(--text-muted)]">Aucune playlist</div>
             ) : (
@@ -636,7 +665,10 @@ export const ArtistDetailView: React.FC<{ artistName?: string }> = ({ artistName
   const openAlbum = useStudioStore((s) => s.openAlbum);
 
   const artist = useMemo(
-    () => buildArtists(tracks).find((a) => a.name === artistName) || null,
+    () =>
+      buildArtists(tracks).find(
+        (a) => a.name.trim().toLowerCase() === (artistName || '').trim().toLowerCase()
+      ) || null,
     [tracks, artistName]
   );
 
@@ -992,7 +1024,7 @@ export const PlaylistsView: React.FC<{ playlistId?: string }> = ({ playlistId })
                       type="button"
                       onClick={() => removeItemFromPlaylist(selected.id, idx)}
                       aria-label="Retirer de la playlist"
-                      className="cursor-pointer opacity-0 group-hover:opacity-100 p-1.5 text-[var(--text-muted)] hover:text-[var(--crimson)]"
+                      className="cursor-pointer opacity-75 md:opacity-0 md:group-hover:opacity-100 p-1.5 text-[var(--text-muted)] hover:text-[var(--crimson)]"
                     >
                       <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
                     </button>
@@ -1037,7 +1069,7 @@ export const PlaylistsView: React.FC<{ playlistId?: string }> = ({ playlistId })
                     type="button"
                     onClick={() => removeItemFromPlaylist(selected.id, idx)}
                     aria-label="Retirer de la playlist"
-                    className="cursor-pointer opacity-0 group-hover:opacity-100 p-1.5 text-[var(--text-muted)] hover:text-[var(--crimson)]"
+                    className="cursor-pointer opacity-75 md:opacity-0 md:group-hover:opacity-100 p-1.5 text-[var(--text-muted)] hover:text-[var(--crimson)]"
                   >
                     <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
                   </button>

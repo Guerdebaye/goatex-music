@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
   AudioWaveform,
@@ -26,8 +26,9 @@ export const MobileNavBar: React.FC = () => {
   const loop = useStudioStore((s) => s.loop);
   const importFiles = useStudioStore((s) => s.importFiles);
   const importFolder = useStudioStore((s) => s.importFolder);
+  const moreOpen = useStudioStore((s) => s.mobileDrawerOpen);
+  const setMoreOpen = useStudioStore((s) => s.setMobileDrawerOpen);
 
-  const [moreOpen, setMoreOpen] = useState(false);
   const curSection = navHistory[navIndex]?.section || 'home';
   const android = isAndroidApp();
 
@@ -90,7 +91,7 @@ export const MobileNavBar: React.FC = () => {
 
         <button
           type="button"
-          onClick={() => setMoreOpen((v) => !v)}
+          onClick={() => setMoreOpen(!moreOpen)}
           className={`cursor-pointer flex flex-col items-center justify-center gap-0.5 min-h-[48px] rounded-xl transition-colors ${
             moreOpen || isMoreSection ? 'text-[var(--accent)]' : 'text-[var(--text-muted)]'
           }`}

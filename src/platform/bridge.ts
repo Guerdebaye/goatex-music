@@ -17,10 +17,31 @@ interface AndroidNativeBridge {
   getDefaultExportDir: () => string;
   scanDeviceAudio: (callbackId: string) => void;
   pickAudioFiles: (callbackId: string) => void;
+  extractWaveformPeaks?: (filePath: string, buckets: number, callbackId: string) => void;
+  exportAudioClipNative?: (
+    sourceUriStr: string,
+    fileName: string,
+    title: string,
+    startSec: number,
+    endSec: number,
+    fadeInSec: number,
+    fadeOutSec: number,
+    bakeSpeed: boolean,
+    speed: number,
+    callbackId: string
+  ) => void;
   saveExportedClip: (fileName: string, base64Wav: string, title: string) => string;
   getTrackLyrics: (filePath: string) => string;
   setStatusBarTheme: (isDark: boolean) => void;
   showToast: (msg: string) => void;
+  updatePlaybackNotification?: (
+    title: string,
+    artist: string,
+    album: string,
+    coverDataUrl: string,
+    playing: boolean
+  ) => void;
+  stopPlaybackService?: () => void;
   getUpdateStatus?: () => string;
   checkForUpdates?: (silent: boolean) => void;
   applyUpdate?: () => void;
@@ -32,6 +53,8 @@ declare global {
     GoatexAndroid?: AndroidNativeBridge;
     __goatexNativeCallback?: (callbackId: string, jsonPayload: string) => void;
     __goatexUpdateStatus?: (jsonPayload: string) => void;
+    __goatexExportProgress?: (pct: number) => void;
+    __goatexMediaAction?: (action: string) => void;
     __goatexHandleBack?: () => boolean;
   }
 }
@@ -39,6 +62,12 @@ declare global {
 const pendingAndroidCallbacks = new Map<string, (payload: string) => void>();
 const exportProgressListeners = new Set<(pct: number) => void>();
 const updateStatusListeners = new Set<(status: UpdateStatus) => void>();
+let activeMediaHandlers: {
+  onPlay: () => void;
+  onPause: () => void;
+  onPrev: () => void;
+  onNext: () => void;
+} | null = null;
 
 export const DEFAULT_UPDATE_STATUS: UpdateStatus = {
   state: 'idle',
@@ -62,6 +91,18 @@ window.__goatexUpdateStatus = (jsonPayload: string) => {
   } catch {
     // Ignore malformed payload
   }
+};
+
+window.__goatexExportProgress = (pct: number) => {
+  exportProgressListeners.forEach((fn) => fn(pct));
+};
+
+window.__goatexMediaAction = (action: string) => {
+  if (!activeMediaHandlers) return;
+  if (action === 'play') activeMediaHandlers.onPlay();
+  else if (action === 'pause') activeMediaHandlers.onPause();
+  else if (action === 'prev') activeMediaHandlers.onPrev();
+  else if (action === 'next') activeMediaHandlers.onNext();
 };
 
 function callAndroidAsync<T>(invoker: (cbId: string) => void, fallback: T): Promise<T> {
@@ -151,8 +192,18 @@ const androidApi: GoatexAPI = {
     return `https://goatex.local/audio?uri=${encodeURIComponent(filePath)}`;
   },
   extractWaveformPeaks: async (filePath: string, buckets?: number): Promise<WaveformData | null> => {
+    const targetBuckets = buckets ?? 720;
+    if (window.GoatexAndroid?.extractWaveformPeaks) {
+      const nativeRes = await callAndroidAsync<WaveformData | null>(
+        (cbId) => window.GoatexAndroid?.extractWaveformPeaks?.(filePath, targetBuckets, cbId),
+        null
+      );
+      if (nativeRes && Array.isArray(nativeRes.peaks) && nativeRes.peaks.length > 0) {
+        return nativeRes;
+      }
+    }
     const url = `https://goatex.local/audio?uri=${encodeURIComponent(filePath)}`;
-    return extractWaveformInBrowser(url, buckets ?? 720);
+    return extractWaveformInBrowser(url, targetBuckets);
   },
   getTrackLyrics: async (filePath: string): Promise<LyricsData> => {
     try {
@@ -164,6 +215,25 @@ const androidApi: GoatexAPI = {
     return { synced: false, source: 'none', lines: [] };
   },
   exportAudioClip: async (options: ExportAudioOptions): Promise<ExportAudioResult> => {
+    if (window.GoatexAndroid?.exportAudioClipNative) {
+      const nativeRes = await callAndroidAsync<ExportAudioResult>(
+        (cbId) =>
+          window.GoatexAndroid?.exportAudioClipNative?.(
+            options.sourcePath,
+            options.fileName,
+            options.fileName,
+            options.start,
+            options.end,
+            options.fadeInSec,
+            options.fadeOutSec,
+            options.bakeSpeed,
+            options.speed,
+            cbId
+          ),
+        { success: false, error: 'Export natif interrompu.' }
+      );
+      return nativeRes;
+    }
     try {
       const sourceUrl = `https://goatex.local/audio?uri=${encodeURIComponent(options.sourcePath)}`;
       const rendered = await renderAudioCutToWavBase64({
@@ -224,7 +294,13 @@ const androidApi: GoatexAPI = {
     try {
       window.GoatexAndroid?.checkForUpdates?.(silent);
       const raw = window.GoatexAndroid?.getUpdateStatus?.();
-      if (raw) return JSON.parse(raw) as UpdateStatus;
+      if (raw) {
+        const parsed = JSON.parse(raw) as UpdateStatus;
+        if (!silent && parsed.state === 'idle') {
+          return { ...parsed, state: 'checking' };
+        }
+        return parsed;
+      }
     } catch {
       // Ignore
     }
@@ -309,6 +385,24 @@ export function updateMediaSessionMetadata(
     onSeek: (t: number) => void;
   }
 ): void {
+  activeMediaHandlers = handlers;
+  if (isAndroidApp()) {
+    try {
+      if (track) {
+        window.GoatexAndroid?.updatePlaybackNotification?.(
+          track.title,
+          track.artist,
+          track.album,
+          track.coverDataUrl || '',
+          isPlaying
+        );
+      } else if (!isPlaying) {
+        window.GoatexAndroid?.stopPlaybackService?.();
+      }
+    } catch {
+      // Ignore
+    }
+  }
   if (typeof navigator === 'undefined' || !('mediaSession' in navigator)) return;
   try {
     if (track) {

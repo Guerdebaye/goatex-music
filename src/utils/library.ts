@@ -63,8 +63,9 @@ export function buildArtists(tracks: Track[]): ArtistSummary[] {
   const map = new Map<string, ArtistSummary>();
 
   for (const t of tracks) {
-    const name = t.artist || 'Artiste inconnu';
-    let entry = map.get(name);
+    const name = (t.artist || 'Artiste inconnu').trim() || 'Artiste inconnu';
+    const key = name.toLowerCase();
+    let entry = map.get(key);
     if (!entry) {
       entry = {
         name,
@@ -74,7 +75,7 @@ export function buildArtists(tracks: Track[]): ArtistSummary[] {
         totalDuration: 0,
         totalPlays: 0,
       };
-      map.set(name, entry);
+      map.set(key, entry);
     }
     entry.tracks.push(t);
     entry.totalDuration += t.duration || 0;
@@ -83,7 +84,8 @@ export function buildArtists(tracks: Track[]): ArtistSummary[] {
   }
 
   for (const alb of albums) {
-    const artist = map.get(alb.artist);
+    const key = (alb.artist || 'Artiste inconnu').trim().toLowerCase();
+    const artist = map.get(key);
     if (artist) artist.albums.push(alb);
   }
 

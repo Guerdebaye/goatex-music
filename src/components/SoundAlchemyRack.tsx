@@ -133,7 +133,7 @@ export const SoundAlchemyRack: React.FC = () => {
                     type="button"
                     onClick={() => deleteCustomMode(mode.id)}
                     aria-label={`Supprimer ${mode.name}`}
-                    className="cursor-pointer absolute top-2.5 right-2.5 opacity-0 group-hover:opacity-100 p-1 rounded-lg gx-well text-[var(--text-muted)] hover:text-[var(--crimson)]"
+                    className="cursor-pointer absolute top-2.5 right-2.5 opacity-75 md:opacity-0 md:group-hover:opacity-100 p-1 rounded-lg gx-well text-[var(--text-muted)] hover:text-[var(--crimson)]"
                   >
                     <Trash2 className="w-3 h-3" aria-hidden="true" />
                   </button>

@@ -39,6 +39,14 @@ export const WaveformDeck: React.FC = () => {
     initialStart: number;
     initialEnd: number;
   }>({ type: null, initialMouseTime: 0, initialStart: 0, initialEnd: 0 });
+  const dragDepsRef = useRef({
+    xToTime: (_x: number, _w: number): number => 0,
+    seek,
+    snapTimeToTransient,
+    updateLoop,
+    loop,
+    effectiveDuration: 1,
+  });
 
   useEffect(() => {
     const el = containerRef.current;
@@ -84,6 +92,15 @@ export const WaveformDeck: React.FC = () => {
       ),
     [viewStartSec, viewEndSec, effectiveDuration]
   );
+
+  dragDepsRef.current = {
+    xToTime,
+    seek,
+    snapTimeToTransient,
+    updateLoop,
+    loop,
+    effectiveDuration,
+  };
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -386,33 +403,38 @@ export const WaveformDeck: React.FC = () => {
   useEffect(() => {
     const updateDragX = (clientX: number) => {
       if (!dragRef.current.type || !canvasRef.current) return;
+      const deps = dragDepsRef.current;
       const rect = canvasRef.current.getBoundingClientRect();
       const x = clamp(clientX - rect.left, 0, rect.width);
-      const t = xToTime(x, rect.width);
+      const t = deps.xToTime(x, rect.width);
 
       if (dragRef.current.type === 'seek') {
-        seek(t);
+        deps.seek(t);
       } else if (dragRef.current.type === 'start') {
-        const snapped = snapTimeToTransient(t);
-        if (snapped < loop.end - 0.2) updateLoop({ start: snapped });
+        const snapped = deps.snapTimeToTransient(t);
+        if (snapped < deps.loop.end - 0.2) deps.updateLoop({ start: snapped });
       } else if (dragRef.current.type === 'end') {
-        const snapped = snapTimeToTransient(t);
-        if (snapped > loop.start + 0.2) updateLoop({ end: snapped });
+        const snapped = deps.snapTimeToTransient(t);
+        if (snapped > deps.loop.start + 0.2) deps.updateLoop({ end: snapped });
       } else if (dragRef.current.type === 'region') {
         const delta = t - dragRef.current.initialMouseTime;
         const len = dragRef.current.initialEnd - dragRef.current.initialStart;
         const newStart = clamp(
           dragRef.current.initialStart + delta,
           0,
-          Math.max(0, effectiveDuration - len)
+          Math.max(0, deps.effectiveDuration - len)
         );
-        const snappedStart = snapTimeToTransient(newStart);
-        updateLoop({ start: snappedStart, end: Math.min(effectiveDuration, snappedStart + len) });
+        const snappedStart = deps.snapTimeToTransient(newStart);
+        deps.updateLoop({
+          start: snappedStart,
+          end: Math.min(deps.effectiveDuration, snappedStart + len),
+        });
       }
     };
     const onMove = (e: MouseEvent) => updateDragX(e.clientX);
     const onTouchMove = (e: TouchEvent) => {
       if (!dragRef.current.type) return;
+      e.preventDefault();
       const touch = e.touches[0];
       if (touch) updateDragX(touch.clientX);
     };
@@ -421,15 +443,17 @@ export const WaveformDeck: React.FC = () => {
     };
     window.addEventListener('mousemove', onMove);
     window.addEventListener('mouseup', onUp);
-    window.addEventListener('touchmove', onTouchMove, { passive: true });
+    window.addEventListener('touchmove', onTouchMove, { passive: false });
     window.addEventListener('touchend', onUp);
+    window.addEventListener('touchcancel', onUp);
     return () => {
       window.removeEventListener('mousemove', onMove);
       window.removeEventListener('mouseup', onUp);
       window.removeEventListener('touchmove', onTouchMove);
       window.removeEventListener('touchend', onUp);
+      window.removeEventListener('touchcancel', onUp);
     };
-  }, [xToTime, seek, snapTimeToTransient, updateLoop, loop.start, loop.end, effectiveDuration]);
+  }, []);
 
   const handleWheel = (e: React.WheelEvent<HTMLCanvasElement>) => {
     if (!currentTrack || !canvasRef.current) return;
@@ -561,7 +585,7 @@ export const WaveformDeck: React.FC = () => {
           }}
           onMouseLeave={() => setHoverTime(null)}
           onWheel={handleWheel}
-          className={`w-full h-full block ${currentTrack ? 'cursor-crosshair' : 'cursor-default'}`}
+          className={`touch-none w-full h-full block ${currentTrack ? 'cursor-crosshair' : 'cursor-default'}`}
         />
 
         {!currentTrack && (

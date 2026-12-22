@@ -4,6 +4,7 @@ import {
   dialog,
   globalShortcut,
   ipcMain,
+  nativeImage,
   protocol,
   screen,
   shell,
@@ -148,6 +149,61 @@ function defaultPersistedData(): PersistedData {
   };
 }
 
+let pendingDbSave: PersistedData | null = null;
+let dbWriteQueue: Promise<boolean> = Promise.resolve(true);
+
+function compressCoverBuffer(raw: Buffer): string | undefined {
+  try {
+    const img = nativeImage.createFromBuffer(raw);
+    if (!img.isEmpty()) {
+      const size = img.getSize();
+      const maxSide = 320;
+      const resized =
+        size.width > maxSide || size.height > maxSide
+          ? size.width >= size.height
+            ? img.resize({ width: maxSide, quality: 'good' })
+            : img.resize({ height: maxSide, quality: 'good' })
+          : img;
+      const jpg = resized.toJPEG(82);
+      if (jpg.byteLength > 0) {
+        return `data:image/jpeg;base64,${jpg.toString('base64')}`;
+      }
+    }
+  } catch {
+    // Fallback below if codec unsupported by nativeImage
+  }
+  if (raw.byteLength <= 150_000) {
+    return `data:image/jpeg;base64,${raw.toString('base64')}`;
+  }
+  return undefined;
+}
+
+function shrinkCoverDataUrlIfNeeded(dataUrl?: string): { url?: string; changed: boolean } {
+  if (!dataUrl || dataUrl.length <= 160_000) {
+    return { url: dataUrl, changed: false };
+  }
+  try {
+    const img = nativeImage.createFromDataURL(dataUrl);
+    if (!img.isEmpty()) {
+      const size = img.getSize();
+      const maxSide = 320;
+      const resized =
+        size.width > maxSide || size.height > maxSide
+          ? size.width >= size.height
+            ? img.resize({ width: maxSide, quality: 'good' })
+            : img.resize({ height: maxSide, quality: 'good' })
+          : img;
+      const jpg = resized.toJPEG(82);
+      if (jpg.byteLength > 0) {
+        return { url: `data:image/jpeg;base64,${jpg.toString('base64')}`, changed: true };
+      }
+    }
+  } catch {
+    // Ignore
+  }
+  return { url: dataUrl, changed: false };
+}
+
 function loadPersistedData(): PersistedData {
   const dbPath = getDbPath();
   const legacyPath = getLegacyDbPath();
@@ -158,18 +214,29 @@ function loadPersistedData(): PersistedData {
     const raw = fs.readFileSync(sourcePath, 'utf-8');
     const parsed = JSON.parse(raw) as Partial<PersistedData>;
     const defaults = defaultPersistedData();
+    let migratedCovers = false;
+    const rawTracks = Array.isArray(parsed.tracks) ? parsed.tracks : [];
+    const tracks = rawTracks.map((t) => {
+      const shrunk = shrinkCoverDataUrlIfNeeded(t.coverDataUrl);
+      if (shrunk.changed) {
+        migratedCovers = true;
+        return { ...t, coverDataUrl: shrunk.url };
+      }
+      return t;
+    });
     const merged: PersistedData = {
       ...defaults,
       ...parsed,
+      tracks,
       clipsExportDir: parsed.clipsExportDir || defaults.clipsExportDir,
       theme: parsed.theme || 'dark',
       recentTrackIds: Array.isArray(parsed.recentTrackIds) ? parsed.recentTrackIds : [],
       totalListenSeconds: typeof parsed.totalListenSeconds === 'number' ? parsed.totalListenSeconds : 0,
       userName: parsed.userName || defaults.userName,
     };
-    // Seamlessly persist migrated DB under new filename
-    if (sourcePath === legacyPath) {
-      savePersistedData(merged);
+    // Seamlessly persist migrated DB or shrunk covers
+    if (sourcePath === legacyPath || migratedCovers) {
+      savePersistedDataSync(merged);
     }
     return merged;
   } catch {
@@ -177,17 +244,37 @@ function loadPersistedData(): PersistedData {
   }
 }
 
-function savePersistedData(data: PersistedData): boolean {
+function savePersistedDataSync(data: PersistedData): boolean {
   try {
     const dbPath = getDbPath();
     fs.mkdirSync(path.dirname(dbPath), { recursive: true });
     const tmpPath = `${dbPath}.tmp`;
-    fs.writeFileSync(tmpPath, JSON.stringify(data, null, 2), 'utf-8');
+    fs.writeFileSync(tmpPath, JSON.stringify(data), 'utf-8');
     fs.renameSync(tmpPath, dbPath);
     return true;
   } catch {
     return false;
   }
+}
+
+function savePersistedDataAsync(data: PersistedData): Promise<boolean> {
+  pendingDbSave = data;
+  dbWriteQueue = dbWriteQueue.then(async () => {
+    const snapshot = pendingDbSave;
+    pendingDbSave = null;
+    if (!snapshot) return true;
+    try {
+      const dbPath = getDbPath();
+      await fs.promises.mkdir(path.dirname(dbPath), { recursive: true });
+      const tmpPath = `${dbPath}.tmp`;
+      await fs.promises.writeFile(tmpPath, JSON.stringify(snapshot), 'utf-8');
+      await fs.promises.rename(tmpPath, dbPath);
+      return true;
+    } catch {
+      return false;
+    }
+  });
+  return dbWriteQueue;
 }
 
 function probeDurationWithFfmpeg(filePath: string): Promise<number> {
@@ -253,10 +340,8 @@ async function parseAudioTrack(filePath: string, extra?: Partial<Track>): Promis
       }
 
       const pic = meta.common.picture?.[0];
-      if (pic && pic.data && pic.data.byteLength <= 1_800_000) {
-        const mime = pic.format || 'image/jpeg';
-        const b64 = Buffer.from(pic.data).toString('base64');
-        coverDataUrl = `data:${mime};base64,${b64}`;
+      if (pic && pic.data && pic.data.byteLength <= 5_000_000) {
+        coverDataUrl = compressCoverBuffer(Buffer.from(pic.data));
       }
     } catch {
       // Fallback to ffmpeg duration probe
@@ -473,7 +558,8 @@ function transcodeToCacheWav(filePath: string): Promise<string> {
 function extractWaveformPeaksWithFfmpeg(filePath: string, buckets = 900): Promise<WaveformData | null> {
   return new Promise((resolve) => {
     try {
-      const sampleRate = 8000;
+      const sampleRate = 4000;
+      const maxPcmBytes = 64 * 1024 * 1024;
       const proc = spawn(
         getFfmpegPath(),
         [
@@ -494,10 +580,20 @@ function extractWaveformPeaksWithFfmpeg(filePath: string, buckets = 900): Promis
       );
 
       const chunks: Buffer[] = [];
-      proc.stdout.on('data', (chunk: Buffer) => chunks.push(chunk));
+      let totalBytes = 0;
+      proc.stdout.on('data', (chunk: Buffer) => {
+        if (totalBytes < maxPcmBytes) {
+          const take = Math.min(chunk.byteLength, maxPcmBytes - totalBytes);
+          chunks.push(take === chunk.byteLength ? chunk : chunk.subarray(0, take));
+          totalBytes += take;
+          if (totalBytes >= maxPcmBytes) {
+            proc.kill();
+          }
+        }
+      });
       proc.on('error', () => resolve(null));
       proc.on('close', (code) => {
-        if (code !== 0 || chunks.length === 0) {
+        if ((code !== 0 && totalBytes === 0) || chunks.length === 0) {
           resolve(null);
           return;
         }
@@ -531,52 +627,54 @@ function extractWaveformPeaksWithFfmpeg(filePath: string, buckets = 900): Promis
           peaks[b] = Number((peaks[b] / maxPeak).toFixed(4));
         }
 
-        // Fast energy-flux transient / beat onset detection
-        const winSize = Math.floor(sampleRate * 0.025);
-        const winCount = Math.floor(totalSamples / winSize);
-        const energies = new Float32Array(winCount);
-        for (let w = 0; w < winCount; w++) {
-          let sumSq = 0;
-          const base = w * winSize;
-          for (let i = 0; i < winSize; i += 2) {
-            const s = pcm.readInt16LE((base + i) * 2) / 32768;
-            sumSq += s * s;
+        // Yield once before computing onset flux so main process stays responsive
+        setImmediate(() => {
+          const winSize = Math.floor(sampleRate * 0.025);
+          const winCount = Math.floor(totalSamples / winSize);
+          const energies = new Float32Array(winCount);
+          for (let w = 0; w < winCount; w++) {
+            let sumSq = 0;
+            const base = w * winSize;
+            for (let i = 0; i < winSize; i += 2) {
+              const s = pcm.readInt16LE((base + i) * 2) / 32768;
+              sumSq += s * s;
+            }
+            energies[w] = Math.sqrt(sumSq / Math.max(1, winSize / 2));
           }
-          energies[w] = Math.sqrt(sumSq / (winSize / 2));
-        }
 
-        const flux = new Float32Array(winCount);
-        for (let w = 1; w < winCount; w++) {
-          const diff = energies[w] - energies[w - 1];
-          flux[w] = diff > 0 ? diff : 0;
-        }
-
-        const transients: number[] = [];
-        const localRadius = 12;
-        const minSpacingSec = 0.22;
-        let lastTransient = -1;
-
-        for (let w = 2; w < winCount - 2; w++) {
-          let avg = 0;
-          let count = 0;
-          const lo = Math.max(0, w - localRadius);
-          const hi = Math.min(winCount - 1, w + localRadius);
-          for (let k = lo; k <= hi; k++) {
-            avg += flux[k];
-            count++;
+          const flux = new Float32Array(winCount);
+          for (let w = 1; w < winCount; w++) {
+            const diff = energies[w] - energies[w - 1];
+            flux[w] = diff > 0 ? diff : 0;
           }
-          avg /= Math.max(1, count);
-          const cur = flux[w];
-          const isLocalMax = cur >= flux[w - 1] && cur >= flux[w + 1];
-          const t = (w * winSize) / sampleRate;
 
-          if (isLocalMax && cur > avg * 2.05 && cur > 0.035 && t - lastTransient >= minSpacingSec) {
-            transients.push(Number(t.toFixed(3)));
-            lastTransient = t;
+          const transients: number[] = [];
+          const localRadius = 12;
+          const minSpacingSec = 0.22;
+          let lastTransient = -1;
+
+          for (let w = 2; w < winCount - 2; w++) {
+            let avg = 0;
+            let count = 0;
+            const lo = Math.max(0, w - localRadius);
+            const hi = Math.min(winCount - 1, w + localRadius);
+            for (let k = lo; k <= hi; k++) {
+              avg += flux[k];
+              count++;
+            }
+            avg /= Math.max(1, count);
+            const cur = flux[w];
+            const isLocalMax = cur >= flux[w - 1] && cur >= flux[w + 1];
+            const t = (w * winSize) / sampleRate;
+
+            if (isLocalMax && cur > avg * 2.05 && cur > 0.035 && t - lastTransient >= minSpacingSec) {
+              transients.push(Number(t.toFixed(3)));
+              lastTransient = t;
+            }
           }
-        }
 
-        resolve({ peaks, transients, duration });
+          resolve({ peaks, transients, duration });
+        });
       });
     } catch {
       resolve(null);
@@ -626,7 +724,7 @@ async function exportAudioClip(options: ExportAudioOptions): Promise<ExportAudio
       if (options.preservesPitch) {
         filters.push(...buildAtempoChain(spd));
       } else {
-        filters.push(`asetrate=44100*${spd.toFixed(4)}`, 'aresample=44100');
+        filters.push('aresample=44100', `asetrate=44100*${spd.toFixed(4)}`, 'aresample=44100');
       }
       effectiveDuration = rawDuration / spd;
     }
@@ -719,13 +817,36 @@ async function exportAudioClip(options: ExportAudioOptions): Promise<ExportAudio
   }
 }
 
+function streamToResponse(
+  filePath: string,
+  status: number,
+  headers: Record<string, string>,
+  signal: AbortSignal,
+  opts?: { start?: number; end?: number }
+): Response {
+  const nodeStream = fs.createReadStream(filePath, opts);
+  const cleanup = () => {
+    if (!nodeStream.destroyed) nodeStream.destroy();
+  };
+  if (signal.aborted) {
+    cleanup();
+  } else {
+    signal.addEventListener('abort', cleanup, { once: true });
+  }
+  nodeStream.on('error', cleanup);
+  nodeStream.on('close', () => signal.removeEventListener('abort', cleanup));
+
+  const webStream = Readable.toWeb(nodeStream) as ReadableStream;
+  return new Response(webStream, { status, headers });
+}
+
 function registerMediaProtocol(): void {
   protocol.handle('sonicmedia', async (request) => {
     try {
       const url = new URL(request.url);
-      const rawPath = url.searchParams.get('path');
-      if (!rawPath) return new Response('Missing path', { status: 400 });
-      const filePath = decodeURIComponent(rawPath);
+      // URLSearchParams.get() already percent-decodes once; do not double-decode paths containing '%'
+      const filePath = url.searchParams.get('path');
+      if (!filePath) return new Response('Missing path', { status: 400 });
       if (!fs.existsSync(filePath)) return new Response('File not found', { status: 404 });
 
       const stat = fs.statSync(filePath);
@@ -738,43 +859,58 @@ function registerMediaProtocol(): void {
         'Content-Type': contentType,
         'Accept-Ranges': 'bytes',
         'Access-Control-Allow-Origin': '*',
-        'Cache-Control': 'no-cache',
+        'Cache-Control': 'private, max-age=30',
       };
+
+      if (fileSize === 0) {
+        return new Response(new Uint8Array(0), {
+          status: 200,
+          headers: { ...baseHeaders, 'Content-Length': '0' },
+        });
+      }
 
       if (rangeHeader) {
         const match = rangeHeader.match(/bytes=(\d*)-(\d*)/);
-        if (match) {
-          const start = match[1] ? parseInt(match[1], 10) : 0;
-          const end = match[2] ? Math.min(parseInt(match[2], 10), fileSize - 1) : fileSize - 1;
-          if (start >= fileSize || start > end) {
+        if (match && (match[1] || match[2])) {
+          let start = 0;
+          let end = fileSize - 1;
+          if (!match[1] && match[2]) {
+            const suffix = parseInt(match[2], 10);
+            start = Math.max(0, fileSize - suffix);
+          } else {
+            start = parseInt(match[1], 10);
+            end = match[2] ? Math.min(parseInt(match[2], 10), fileSize - 1) : fileSize - 1;
+          }
+          if (!Number.isFinite(start) || !Number.isFinite(end) || start >= fileSize || start > end) {
             return new Response(null, {
               status: 416,
               headers: { 'Content-Range': `bytes */${fileSize}` },
             });
           }
           const chunkSize = end - start + 1;
-          const nodeStream = fs.createReadStream(filePath, { start, end });
-          const webStream = Readable.toWeb(nodeStream) as ReadableStream;
-          return new Response(webStream, {
-            status: 206,
-            headers: {
+          return streamToResponse(
+            filePath,
+            206,
+            {
               ...baseHeaders,
               'Content-Range': `bytes ${start}-${end}/${fileSize}`,
               'Content-Length': String(chunkSize),
             },
-          });
+            request.signal,
+            { start, end }
+          );
         }
       }
 
-      const nodeStream = fs.createReadStream(filePath);
-      const webStream = Readable.toWeb(nodeStream) as ReadableStream;
-      return new Response(webStream, {
-        status: 200,
-        headers: {
+      return streamToResponse(
+        filePath,
+        200,
+        {
           ...baseHeaders,
           'Content-Length': String(fileSize),
         },
-      });
+        request.signal
+      );
     } catch {
       return new Response('Stream error', { status: 500 });
     }
@@ -835,15 +971,16 @@ function applyWindowMode(mode: InterfaceMode): void {
     const display = screen.getPrimaryDisplay().workArea;
     const width = 480;
     const height = 142;
+    mainWindow.setResizable(true);
     mainWindow.setMinimumSize(420, 128);
-    mainWindow.setResizable(false);
-    mainWindow.setAlwaysOnTop(true, 'floating');
     mainWindow.setBounds({
       x: Math.round(display.x + display.width - width - 24),
       y: Math.round(display.y + display.height - height - 24),
       width,
       height,
     });
+    mainWindow.setResizable(false);
+    mainWindow.setAlwaysOnTop(true, 'floating');
   } else {
     mainWindow.setAlwaysOnTop(false);
     mainWindow.setResizable(true);
@@ -863,7 +1000,7 @@ function applyWindowMode(mode: InterfaceMode): void {
 
 function registerIpcHandlers(): void {
   ipcMain.handle('load-data', () => loadPersistedData());
-  ipcMain.handle('save-data', (_ev, data: PersistedData) => savePersistedData(data));
+  ipcMain.handle('save-data', (_ev, data: PersistedData) => savePersistedDataAsync(data));
   ipcMain.handle('get-default-export-dir', () => getDefaultExportDir());
 
   ipcMain.handle('import-files', async () => {
@@ -985,6 +1122,10 @@ app.whenReady().then(() => {
 
 app.on('will-quit', () => {
   globalShortcut.unregisterAll();
+  if (pendingDbSave) {
+    savePersistedDataSync(pendingDbSave);
+    pendingDbSave = null;
+  }
 });
 
 app.on('window-all-closed', () => {

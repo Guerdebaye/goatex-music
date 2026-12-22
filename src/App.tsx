@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { AnimatePresence, MotionConfig, motion } from 'framer-motion';
 import { FileAudio, Sparkles, X } from 'lucide-react';
 import { CapsuleView } from './components/CapsuleView';
@@ -48,6 +48,7 @@ export const App: React.FC = () => {
 
   const [dragActive, setDragActive] = useState(false);
   const [dismissedUpdateVer, setDismissedUpdateVer] = useState<string | null>(null);
+  const dragDepthRef = useRef(0);
 
   const curNav = navHistory[navIndex] || { section: 'home' };
   const routeKey = `${curNav.section}:${curNav.param || ''}`;
@@ -63,6 +64,10 @@ export const App: React.FC = () => {
     const offPlayPause = plat.onGlobalPlayPause(() => togglePlay());
     window.__goatexHandleBack = () => {
       const st = useStudioStore.getState();
+      if (st.mobileDrawerOpen) {
+        st.setMobileDrawerOpen(false);
+        return true;
+      }
       if (st.exportModalOpen) {
         st.setExportModalOpen(false);
         return true;
@@ -144,17 +149,26 @@ export const App: React.FC = () => {
     addMarkerAt,
   ]);
 
+  const handleDragEnter = (e: React.DragEvent) => {
+    e.preventDefault();
+    dragDepthRef.current += 1;
+    if (!dragActive) setDragActive(true);
+  };
+
   const handleDragOver = (e: React.DragEvent) => {
     e.preventDefault();
     if (!dragActive) setDragActive(true);
   };
 
   const handleDragLeave = (e: React.DragEvent) => {
-    if (e.currentTarget === e.target) setDragActive(false);
+    e.preventDefault();
+    dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+    if (dragDepthRef.current === 0) setDragActive(false);
   };
 
   const handleDrop = (e: React.DragEvent) => {
     e.preventDefault();
+    dragDepthRef.current = 0;
     setDragActive(false);
     const files = Array.from(e.dataTransfer.files);
     const paths = files.map((f) => getPlatform().getPathForFile(f)).filter(Boolean);
@@ -201,6 +215,7 @@ export const App: React.FC = () => {
   return (
     <MotionConfig reducedMotion="user">
       <div
+        onDragEnter={handleDragEnter}
         onDragOver={handleDragOver}
         onDragLeave={handleDragLeave}
         onDrop={handleDrop}
@@ -275,18 +290,18 @@ export const App: React.FC = () => {
                 </div>
                 <div className="min-w-0 flex-1">
                   <div className="text-xs font-semibold text-[var(--text-primary)] truncate">
-                    Mise à jour prête ({updateStatus.availableVersion || 'nouvelle'})
+                    Nouvelle mise à jour ({updateStatus.availableVersion || 'prête'})
                   </div>
                   <div className="text-[11px] text-[var(--text-secondary)] truncate">
-                    {updateStatus.notes || 'Clique pour activer instantanément.'}
+                    {updateStatus.notes || 'Accepte pour mettre à jour instantanément.'}
                   </div>
                 </div>
                 <button
                   type="button"
                   onClick={() => void applyUpdate()}
-                  className="cursor-pointer gx-btn-primary px-3 py-1.5 rounded-full text-[11px] font-semibold shrink-0"
+                  className="cursor-pointer gx-btn-primary px-3.5 py-1.5 rounded-full text-[11px] font-semibold shrink-0"
                 >
-                  Appliquer
+                  Mettre à jour
                 </button>
                 <button
                   type="button"
@@ -301,7 +316,7 @@ export const App: React.FC = () => {
         </AnimatePresence>
 
         {/* GOATEX Toast Notifications */}
-        <div className="fixed bottom-24 right-5 z-50 flex flex-col gap-2 w-80 pointer-events-none">
+        <div className="fixed bottom-[142px] md:bottom-24 right-4 sm:right-5 z-50 flex flex-col gap-2 w-80 max-w-[calc(100vw-2rem)] pointer-events-none">
           <AnimatePresence>
             {toasts.map((t) => (
               <motion.div

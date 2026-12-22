@@ -74,6 +74,9 @@ class StudioAudioEngine {
   private ghostBounds: { start: number; end: number } | null = null;
   private callbacks: EngineCallbacks | null = null;
   private rafId: number | null = null;
+  private bgTimerId: ReturnType<typeof setInterval> | null = null;
+  private loopFadeTimer: ReturnType<typeof setTimeout> | null = null;
+  private loadGen = 0;
   private isFadingLoop = false;
   private lastLoopWrapAt = 0;
   private timeBufL = new Float32Array(256);
@@ -100,12 +103,40 @@ class StudioAudioEngine {
     this.audio.addEventListener('pause', () => {
       this.updateVinylState(false);
       this.callbacks?.onPlayStateChange(false);
+      if (!this.isFadingLoop) {
+        this.stopMonitor();
+      }
     });
 
     this.audio.addEventListener('ended', () => {
+      // If an A-B loop reaches track end before the tick fires (e.g. high speed or end == duration), wrap cleanly
+      const dur = this.audio.duration || 0;
+      if (
+        this.loopConfig.enabled &&
+        this.loopConfig.end > this.loopConfig.start + 0.15 &&
+        dur > 0 &&
+        dur - this.loopConfig.end <= 0.35
+      ) {
+        const fadeSec = (this.loopConfig.seamlessCrossfadeMs || 0) / 1000;
+        this.handleLoopBoundary(performance.now(), fadeSec, true);
+        return;
+      }
+
+      this.ghostBounds = null;
+      this.cancelPendingLoopFade();
+      this.stopMonitor();
       this.updateVinylState(false);
       this.callbacks?.onPlayStateChange(false);
       this.callbacks?.onTrackEnded();
+    });
+
+    this.audio.addEventListener('timeupdate', () => {
+      const nowMs = performance.now();
+      this.checkBoundaries(nowMs);
+      if (document.hidden && nowMs - this.lastUiEmit >= 120) {
+        this.lastUiEmit = nowMs;
+        this.callbacks?.onTimeUpdate(this.audio.currentTime || 0, this.audio.duration || 0);
+      }
     });
 
     this.audio.addEventListener('loadedmetadata', () => {
@@ -114,6 +145,9 @@ class StudioAudioEngine {
     });
 
     this.audio.addEventListener('error', () => {
+      if (!this.audio.src) return;
+      this.cancelPendingLoopFade();
+      this.stopMonitor();
       this.callbacks?.onDecodeError();
     });
   }
@@ -319,32 +353,57 @@ class StudioAudioEngine {
     this.vinylGain.gain.setTargetAtTime(target, this.ctx.currentTime, 0.08);
   }
 
-  public async loadSource(url: string, startAt = 0, autoPlay = true): Promise<void> {
-    this.ensureGraph();
+  private cancelPendingLoopFade(): void {
+    if (this.loopFadeTimer !== null) {
+      clearTimeout(this.loopFadeTimer);
+      this.loopFadeTimer = null;
+    }
     this.isFadingLoop = false;
     if (this.loopGain && this.ctx) {
-      this.loopGain.gain.cancelScheduledValues(this.ctx.currentTime);
-      this.loopGain.gain.setValueAtTime(1, this.ctx.currentTime);
+      const t = this.ctx.currentTime;
+      this.loopGain.gain.cancelScheduledValues(t);
+      this.loopGain.gain.setValueAtTime(1.0, t);
     }
+  }
 
+  public async loadSource(url: string, startAt = 0, autoPlay = true): Promise<void> {
+    this.ensureGraph();
+    const gen = ++this.loadGen;
+    this.cancelPendingLoopFade();
+    this.stopMonitor();
+
+    this.audio.pause();
     this.audio.src = url;
     this.audio.load();
     this.applyPlaybackRate();
 
     if (startAt > 0) {
       await new Promise<void>((resolve) => {
-        const onMeta = () => {
+        let settled = false;
+        const finish = () => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
           this.audio.removeEventListener('loadedmetadata', onMeta);
-          this.audio.currentTime = Math.min(startAt, Math.max(0, (this.audio.duration || startAt) - 0.05));
+          this.audio.removeEventListener('error', onErr);
           resolve();
         };
+        const onMeta = () => {
+          if (gen === this.loadGen) {
+            const dur = this.audio.duration;
+            const target = Number.isFinite(dur) && dur > 0 ? Math.min(startAt, Math.max(0, dur - 0.05)) : startAt;
+            this.audio.currentTime = target;
+          }
+          finish();
+        };
+        const onErr = () => finish();
+        const timer = setTimeout(finish, 3000);
         this.audio.addEventListener('loadedmetadata', onMeta, { once: true });
-        setTimeout(() => {
-          this.audio.removeEventListener('loadedmetadata', onMeta);
-          resolve();
-        }, 1200);
+        this.audio.addEventListener('error', onErr, { once: true });
       });
     }
+
+    if (gen !== this.loadGen) return;
 
     if (autoPlay) {
       await this.play();
@@ -368,7 +427,21 @@ class StudioAudioEngine {
   }
 
   public pause(): void {
+    this.cancelPendingLoopFade();
     this.audio.pause();
+  }
+
+  public stop(): void {
+    ++this.loadGen;
+    this.cancelPendingLoopFade();
+    this.stopMonitor();
+    this.ghostBounds = null;
+    this.audio.pause();
+    this.audio.removeAttribute('src');
+    this.audio.load();
+    this.updateVinylState(false);
+    this.callbacks?.onPlayStateChange(false);
+    this.callbacks?.onTimeUpdate(0, 0);
   }
 
   public togglePlay(): void {
@@ -382,6 +455,7 @@ class StudioAudioEngine {
   public seek(seconds: number): void {
     const dur = this.audio.duration || 0;
     if (!Number.isFinite(seconds)) return;
+    this.cancelPendingLoopFade();
     const target = clamp(seconds, 0, Math.max(0, dur - 0.01));
     this.audio.currentTime = target;
     this.callbacks?.onTimeUpdate(target, dur);
@@ -427,6 +501,9 @@ class StudioAudioEngine {
   }
 
   public setLoopConfig(config: LoopConfig): void {
+    if (!config.enabled) {
+      this.cancelPendingLoopFade();
+    }
     this.loopConfig = { ...config };
   }
 
@@ -483,7 +560,39 @@ class StudioAudioEngine {
     this.updateVinylState(!this.audio.paused);
   }
 
+  private checkBoundaries(nowMs: number): void {
+    if (this.audio.paused && !this.isFadingLoop) return;
+    const cur = this.audio.currentTime || 0;
+
+    if (this.loopConfig.enabled && this.loopConfig.end > this.loopConfig.start + 0.15) {
+      const fadeSec = (this.loopConfig.seamlessCrossfadeMs || 0) / 1000;
+      const lead = Math.min(Math.max(fadeSec * 0.5, 0.03) * Math.max(1, this.playbackRate), 0.22);
+      const triggerPoint = Math.max(this.loopConfig.start + 0.05, this.loopConfig.end - lead);
+
+      if (cur >= triggerPoint && nowMs - this.lastLoopWrapAt > 180) {
+        this.handleLoopBoundary(nowMs, fadeSec, false);
+      }
+    } else if (this.ghostBounds && cur >= this.ghostBounds.end - 0.04 * Math.max(1, this.playbackRate)) {
+      // Playing a Ghost Clip without A-B loop override -> seamlessly advance to next item
+      this.ghostBounds = null;
+      this.callbacks?.onTrackEnded();
+    }
+  }
+
   private startMonitor(): void {
+    if (this.bgTimerId === null) {
+      this.bgTimerId = setInterval(() => {
+        if (this.audio.paused && !this.isFadingLoop) {
+          this.stopMonitor();
+          return;
+        }
+        if (this.ctx?.state === 'suspended' && !this.audio.paused) {
+          void this.ctx.resume();
+        }
+        this.checkBoundaries(performance.now());
+      }, 90);
+    }
+
     if (this.rafId !== null) return;
     const tick = (nowMs: number) => {
       if (this.audio.paused && !this.isFadingLoop) {
@@ -500,26 +609,24 @@ class StudioAudioEngine {
         this.callbacks?.onTimeUpdate(cur, dur);
       }
 
-      // Check A-B Loop boundary with Seamless Micro-Crossfade, Counter, Timer & Ramp
-      if (this.loopConfig.enabled && this.loopConfig.end > this.loopConfig.start + 0.15) {
-        const fadeSec = (this.loopConfig.seamlessCrossfadeMs || 0) / 1000;
-        const triggerPoint = this.loopConfig.end - Math.min(fadeSec * 0.5, 0.06);
-
-        if (cur >= triggerPoint && nowMs - this.lastLoopWrapAt > 180) {
-          this.handleLoopBoundary(nowMs, fadeSec);
-        }
-      } else if (this.ghostBounds && cur >= this.ghostBounds.end - 0.04) {
-        // Playing a Ghost Clip without A-B loop override -> seamlessly advance to next item
-        this.ghostBounds = null;
-        this.callbacks?.onTrackEnded();
-      }
-
+      this.checkBoundaries(nowMs);
       this.rafId = requestAnimationFrame(tick);
     };
     this.rafId = requestAnimationFrame(tick);
   }
 
-  private handleLoopBoundary(nowMs: number, fadeSec: number): void {
+  private stopMonitor(): void {
+    if (this.rafId !== null) {
+      cancelAnimationFrame(this.rafId);
+      this.rafId = null;
+    }
+    if (this.bgTimerId !== null) {
+      clearInterval(this.bgTimerId);
+      this.bgTimerId = null;
+    }
+  }
+
+  private handleLoopBoundary(nowMs: number, fadeSec: number, resumeAfterWrap: boolean): void {
     // Timer expiry check
     if (
       this.loopConfig.mode === 'timer' &&
@@ -528,6 +635,9 @@ class StudioAudioEngine {
     ) {
       this.loopConfig.enabled = false;
       this.callbacks?.onLoopCompleted('timer');
+      if (resumeAfterWrap) {
+        this.callbacks?.onTrackEnded();
+      }
       return;
     }
 
@@ -537,6 +647,9 @@ class StudioAudioEngine {
       this.loopConfig.enabled = false;
       this.loopConfig.currentCount = nextCount;
       this.callbacks?.onLoopCompleted('count');
+      if (resumeAfterWrap) {
+        this.callbacks?.onTrackEnded();
+      }
       return;
     }
 
@@ -558,7 +671,8 @@ class StudioAudioEngine {
     }
 
     // Seamless micro-crossfade wrap (zero digital click)
-    if (fadeSec > 0.008 && this.ctx && this.loopGain) {
+    if (fadeSec > 0.008 && this.ctx && this.loopGain && !document.hidden && !resumeAfterWrap) {
+      this.cancelPendingLoopFade();
       this.isFadingLoop = true;
       const halfFade = Math.min(fadeSec * 0.5, 0.075);
       const t0 = this.ctx.currentTime;
@@ -566,8 +680,12 @@ class StudioAudioEngine {
       this.loopGain.gain.setValueAtTime(Math.max(0.001, this.loopGain.gain.value), t0);
       this.loopGain.gain.linearRampToValueAtTime(0.001, t0 + halfFade);
 
-      setTimeout(() => {
-        this.audio.currentTime = this.loopConfig.start;
+      const expectedLoopStart = this.loopConfig.start;
+      this.loopFadeTimer = setTimeout(() => {
+        this.loopFadeTimer = null;
+        if (this.loopConfig.enabled) {
+          this.audio.currentTime = expectedLoopStart;
+        }
         if (this.ctx && this.loopGain) {
           const t1 = this.ctx.currentTime;
           this.loopGain.gain.cancelScheduledValues(t1);
@@ -578,6 +696,9 @@ class StudioAudioEngine {
       }, Math.round(halfFade * 1000));
     } else {
       this.audio.currentTime = this.loopConfig.start;
+      if (resumeAfterWrap) {
+        void this.play();
+      }
     }
 
     this.callbacks?.onLoopWrapped(nextCount, updatedSpeed);

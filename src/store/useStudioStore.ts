@@ -4,6 +4,7 @@ import { BUILTIN_SOUND_MODES, MARKER_COLORS } from '../audio/presets';
 import {
   DEFAULT_UPDATE_STATUS,
   getPlatform,
+  isAndroidApp,
   syncAndroidStatusBar,
   updateMediaSessionMetadata,
 } from '../platform/bridge';
@@ -64,6 +65,7 @@ interface StudioState {
   sortBy: 'addedAt' | 'title' | 'artist' | 'duration';
   stageOpen: boolean;
   stageTab: StageTab;
+  mobileDrawerOpen: boolean;
   exportModalOpen: boolean;
   shortcutsModalOpen: boolean;
   artworkAccent: string;
@@ -142,6 +144,7 @@ interface StudioState {
   playTrack: (trackId: string, customQueue?: PlaybackQueueItem[], startAt?: number) => Promise<void>;
   playGhostClip: (ghostId: string, chainAll?: boolean) => Promise<void>;
   playPlaylist: (playlistId: string, startIndex?: number) => Promise<void>;
+  playQueueIndex: (index: number) => Promise<void>;
   togglePlay: () => void;
   seek: (time: number) => void;
   nextTrack: () => Promise<void>;
@@ -199,6 +202,7 @@ interface StudioState {
   setInterfaceMode: (mode: InterfaceMode) => Promise<void>;
   setStageOpen: (open: boolean, tab?: StageTab) => void;
   setStageTab: (tab: StageTab) => void;
+  setMobileDrawerOpen: (open: boolean) => void;
   setSearchQuery: (q: string) => void;
   setSortBy: (sort: StudioState['sortBy']) => void;
   setExportModalOpen: (open: boolean) => void;
@@ -210,6 +214,37 @@ const waveformCache = new Map<string, WaveformData>();
 const lyricsCache = new Map<string, LyricsData>();
 let saveDebounceTimer: ReturnType<typeof setTimeout> | null = null;
 let listenTickInterval: ReturnType<typeof setInterval> | null = null;
+let updateCheckInterval: ReturnType<typeof setInterval> | null = null;
+let listenTicksSincePersist = 0;
+let syncRequestSeq = 0;
+const shuffleVisitedIndices = new Set<number>();
+
+function flushPersistNow(get: () => StudioState): void {
+  if (saveDebounceTimer) {
+    clearTimeout(saveDebounceTimer);
+    saveDebounceTimer = null;
+  }
+  const s = get();
+  if (!s.initialized) return;
+  listenTicksSincePersist = 0;
+  const payload: PersistedData = {
+    tracks: s.tracks,
+    playlists: s.playlists,
+    ghostClips: s.ghostClips,
+    markers: s.markers,
+    customModes: s.customModes,
+    clipsExportDir: s.clipsExportDir,
+    volume: s.volume,
+    activeModeId: s.activeModeId,
+    captureLookbackSec: s.captureLookbackSec,
+    lastTrackId: s.currentTrackId,
+    theme: s.theme,
+    recentTrackIds: s.recentTrackIds.slice(0, 30),
+    totalListenSeconds: s.totalListenSeconds,
+    userName: s.userName,
+  };
+  void getPlatform().saveData(payload);
+}
 
 function uid(prefix: string): string {
   return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
@@ -264,6 +299,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   sortBy: 'addedAt',
   stageOpen: false,
   stageTab: 'lyrics',
+  mobileDrawerOpen: false,
   exportModalOpen: false,
   shortcutsModalOpen: false,
   artworkAccent: '#2F7BFF',
@@ -364,6 +400,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
         });
       },
       onDecodeError: () => {
+        if (isAndroidApp()) return;
         const s = get();
         const cur = s.tracks.find((t) => t.id === s.currentTrackId);
         if (cur && !cur.needsTranscode) {
@@ -375,15 +412,29 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       },
     });
 
-    // Track real listening time while playing (persisted cleanly)
+    // Track real listening time while playing; persist every 30s or on hide/unload to avoid I/O stalls
     if (!listenTickInterval) {
       listenTickInterval = setInterval(() => {
         const s = get();
         if (s.isPlaying && s.currentTrackId) {
+          listenTicksSincePersist++;
           set((st) => ({ totalListenSeconds: st.totalListenSeconds + 5 }));
-          get().persist();
+          if (listenTicksSincePersist >= 6) {
+            get().persist();
+          }
         }
       }, 5000);
+
+      document.addEventListener('visibilitychange', () => {
+        if (document.hidden && listenTicksSincePersist > 0) {
+          flushPersistNow(get);
+        }
+      });
+      window.addEventListener('beforeunload', () => {
+        if (listenTicksSincePersist > 0) {
+          flushPersistNow(get);
+        }
+      });
     }
 
     // Listen to OS theme changes when set to 'system'
@@ -403,6 +454,18 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       .getUpdateStatus()
       .then((status) => set({ updateStatus: status }))
       .catch(() => {});
+
+    // Automatically check for new updates when network reconnects or periodically while app stays open
+    if (!updateCheckInterval) {
+      window.addEventListener('online', () => {
+        void get().checkForUpdates(true);
+      });
+      updateCheckInterval = setInterval(() => {
+        if (typeof navigator === 'undefined' || navigator.onLine) {
+          void get().checkForUpdates(true);
+        }
+      }, 15 * 60_000);
+    }
 
     const data = await getPlatform().loadData();
     const activeMode = findModeById(data.customModes || [], data.activeModeId || 'studio-flat');
@@ -447,25 +510,8 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   persist: () => {
     if (saveDebounceTimer) clearTimeout(saveDebounceTimer);
     saveDebounceTimer = setTimeout(() => {
-      const s = get();
-      const payload: PersistedData = {
-        tracks: s.tracks,
-        playlists: s.playlists,
-        ghostClips: s.ghostClips,
-        markers: s.markers,
-        customModes: s.customModes,
-        clipsExportDir: s.clipsExportDir,
-        volume: s.volume,
-        activeModeId: s.activeModeId,
-        captureLookbackSec: s.captureLookbackSec,
-        lastTrackId: s.currentTrackId,
-        theme: s.theme,
-        recentTrackIds: s.recentTrackIds.slice(0, 30),
-        totalListenSeconds: s.totalListenSeconds,
-        userName: s.userName,
-      };
-      void getPlatform().saveData(payload);
-    }, 300);
+      flushPersistNow(get);
+    }, 350);
   },
 
   addToast: (toast) => {
@@ -591,6 +637,16 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   },
 
   removeTrack: (trackId) => {
+    const wasCurrent = get().currentTrackId === trackId;
+    const prevQueue = get().queue;
+    const prevIdx = get().queueIndex;
+    const nextQueue = prevQueue.filter((q) => q.trackId !== trackId);
+    const removedGhostIds = new Set(
+      get()
+        .ghostClips.filter((g) => g.trackId === trackId)
+        .map((g) => g.id)
+    );
+
     set((s) => ({
       tracks: s.tracks.filter((t) => t.id !== trackId),
       recentTrackIds: s.recentTrackIds.filter((id) => id !== trackId),
@@ -598,13 +654,39 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       markers: s.markers.filter((m) => m.trackId !== trackId),
       playlists: s.playlists.map((p) => ({
         ...p,
-        items: p.items.filter((it) => !(it.kind === 'track' && it.trackId === trackId)),
+        items: p.items.filter((it) =>
+          it.kind === 'track' ? it.trackId !== trackId : !removedGhostIds.has(it.ghostId)
+        ),
       })),
+      queue: nextQueue,
+      queueIndex: wasCurrent
+        ? -1
+        : nextQueue.length === 0
+          ? -1
+          : Math.min(prevIdx, nextQueue.length - 1),
     }));
     get().persist();
+
+    if (wasCurrent) {
+      if (nextQueue.length > 0 && get().isPlaying) {
+        const nextIdx = clamp(prevIdx, 0, nextQueue.length - 1);
+        void playQueueItemAt(nextQueue, nextIdx, get, set);
+      } else {
+        audioEngine.stop();
+        set({
+          currentTrackId: null,
+          activeGhostId: null,
+          isPlaying: false,
+          currentTime: 0,
+          duration: 0,
+          waveform: null,
+          lyrics: EMPTY_LYRICS,
+        });
+      }
+    }
   },
 
-  playTrack: async (trackId, customQueue, startAt = 0) => {
+  playTrack: async (trackId, customQueue, startAt = 0, explicitQueueIndex?: number) => {
     const s = get();
     const track = s.tracks.find((t) => t.id === trackId);
     if (!track) return;
@@ -613,10 +695,17 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       customQueue && customQueue.length > 0
         ? customQueue
         : s.tracks.map((t) => ({ kind: 'track', trackId: t.id }));
-    const queueIndex = Math.max(
-      0,
-      queue.findIndex((q) => q.kind === 'track' && q.trackId === trackId)
-    );
+    const queueIndex =
+      explicitQueueIndex !== undefined
+        ? clamp(explicitQueueIndex, 0, queue.length - 1)
+        : Math.max(
+            0,
+            queue.findIndex((q) => q.kind === 'track' && q.trackId === trackId)
+          );
+    if (customQueue !== s.queue) {
+      shuffleVisitedIndices.clear();
+    }
+    shuffleVisitedIndices.add(queueIndex);
 
     const sameTrack = s.currentTrackId === track.id;
     const dur = track.duration || 0;
@@ -675,6 +764,8 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       ? s.ghostClips.map((g) => ({ kind: 'ghost', trackId: g.trackId, ghostId: g.id }))
       : [{ kind: 'ghost', trackId: ghost.trackId, ghostId: ghost.id }];
     const queueIndex = Math.max(0, queue.findIndex((q) => q.ghostId === ghost.id));
+    shuffleVisitedIndices.clear();
+    shuffleVisitedIndices.add(queueIndex);
 
     const mode = findModeById(s.customModes, ghost.soundModeId);
     audioEngine.applySoundMode(mode, s.dspBypass);
@@ -683,6 +774,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     const nextLoop: LoopConfig = {
       ...s.loop,
       enabled: !chainAll,
+      mode: 'infinite',
       start: ghost.start,
       end: ghost.end,
       currentCount: 0,
@@ -717,16 +809,27 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     const queue: PlaybackQueueItem[] = [];
     for (const item of pl.items) {
       if (item.kind === 'track') {
-        queue.push({ kind: 'track', trackId: item.trackId });
+        if (s.tracks.some((t) => t.id === item.trackId)) {
+          queue.push({ kind: 'track', trackId: item.trackId });
+        }
       } else {
         const g = s.ghostClips.find((c) => c.id === item.ghostId);
-        if (g) queue.push({ kind: 'ghost', trackId: g.trackId, ghostId: g.id });
+        if (g && s.tracks.some((t) => t.id === g.trackId)) {
+          queue.push({ kind: 'ghost', trackId: g.trackId, ghostId: g.id });
+        }
       }
     }
     if (queue.length === 0) return;
 
+    shuffleVisitedIndices.clear();
     const idx = clamp(startIndex, 0, queue.length - 1);
     await playQueueItemAt(queue, idx, get, set);
+  },
+
+  playQueueIndex: async (index) => {
+    const s = get();
+    if (index < 0 || index >= s.queue.length) return;
+    await playQueueItemAt(s.queue, index, get, set);
   },
 
   togglePlay: () => {
@@ -750,9 +853,23 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     }
     let nextIdx: number;
     if (s.shuffle && s.queue.length > 1) {
-      do {
-        nextIdx = Math.floor(Math.random() * s.queue.length);
-      } while (nextIdx === s.queueIndex);
+      const unvisited: number[] = [];
+      for (let i = 0; i < s.queue.length; i++) {
+        if (i !== s.queueIndex && !shuffleVisitedIndices.has(i)) {
+          unvisited.push(i);
+        }
+      }
+      if (unvisited.length === 0) {
+        if (s.repeat === 'off') {
+          shuffleVisitedIndices.clear();
+          return;
+        }
+        shuffleVisitedIndices.clear();
+        for (let i = 0; i < s.queue.length; i++) {
+          if (i !== s.queueIndex) unvisited.push(i);
+        }
+      }
+      nextIdx = unvisited[Math.floor(Math.random() * unvisited.length)];
     } else {
       nextIdx = s.queueIndex + 1;
       if (nextIdx >= s.queue.length) {
@@ -1212,6 +1329,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     })),
 
   setStageTab: (tab) => set({ stageTab: tab }),
+  setMobileDrawerOpen: (open) => set({ mobileDrawerOpen: open }),
   setSearchQuery: (q) => set({ searchQuery: q }),
   setSortBy: (sort) => set({ sortBy: sort }),
   setExportModalOpen: (open) => set({ exportModalOpen: open }),
@@ -1229,9 +1347,11 @@ async function syncTrackAssets(
   autoPlay: boolean,
   startAt = 0
 ): Promise<void> {
+  const reqSeq = ++syncRequestSeq;
+
   // 1. Dynamic artwork palette (100% offline)
   void extractArtworkPalette(track.coverDataUrl).then((pal) => {
-    if (get().currentTrackId === track.id) {
+    if (reqSeq === syncRequestSeq && get().currentTrackId === track.id) {
       applyPaletteToDom(pal.rgb);
       set({
         artworkAccent: pal.accent,
@@ -1244,9 +1364,10 @@ async function syncTrackAssets(
   // 2. Audio source playback
   try {
     const url = await getPlatform().getPlayableUrl(track.filePath, track.needsTranscode);
+    if (reqSeq !== syncRequestSeq || get().currentTrackId !== track.id) return;
     await audioEngine.loadSource(url, startAt, autoPlay);
   } catch (err) {
-    if (autoPlay) {
+    if (autoPlay && reqSeq === syncRequestSeq) {
       get().addToast({
         title: 'Erreur de lecture',
         detail: err instanceof Error ? err.message : 'Impossible de lire ce fichier audio.',
@@ -1254,6 +1375,8 @@ async function syncTrackAssets(
       });
     }
   }
+
+  if (reqSeq !== syncRequestSeq || get().currentTrackId !== track.id) return;
 
   // 3. Waveform PCM peaks (cached)
   const cachedWf = waveformCache.get(track.id);
@@ -1263,7 +1386,7 @@ async function syncTrackAssets(
     set({ waveform: null, waveformLoading: true });
     void getPlatform().extractWaveformPeaks(track.filePath, 900).then((wf) => {
       if (wf) waveformCache.set(track.id, wf);
-      if (get().currentTrackId === track.id) {
+      if (reqSeq === syncRequestSeq && get().currentTrackId === track.id) {
         set({
           waveform: wf,
           waveformLoading: false,
@@ -1281,7 +1404,7 @@ async function syncTrackAssets(
     set({ lyrics: EMPTY_LYRICS, lyricsLoading: true });
     void getPlatform().getTrackLyrics(track.filePath).then((lyr) => {
       lyricsCache.set(track.id, lyr);
-      if (get().currentTrackId === track.id) {
+      if (reqSeq === syncRequestSeq && get().currentTrackId === track.id) {
         set({ lyrics: lyr, lyricsLoading: false });
       }
     });
@@ -1320,52 +1443,67 @@ function mergeImportedTracks(
 
 async function playQueueItemAt(
   queue: PlaybackQueueItem[],
-  idx: number,
+  startIdx: number,
   get: () => StudioState,
   set: (partial: Partial<StudioState>) => void
 ): Promise<void> {
-  const item = queue[idx];
-  if (!item) return;
+  const s = get();
+  for (let offset = 0; offset < queue.length; offset++) {
+    const idx = (startIdx + offset) % queue.length;
+    if (offset > 0 && idx < startIdx && s.repeat !== 'all') break;
+    const item = queue[idx];
+    if (!item) continue;
 
-  if (item.kind === 'ghost' && item.ghostId) {
-    const s = get();
-    const ghost = s.ghostClips.find((g) => g.id === item.ghostId);
-    const track = ghost ? s.tracks.find((t) => t.id === ghost.trackId) : undefined;
-    if (!ghost || !track) return;
+    if (item.kind === 'ghost' && item.ghostId) {
+      const ghost = s.ghostClips.find((g) => g.id === item.ghostId);
+      const track = ghost ? s.tracks.find((t) => t.id === ghost.trackId) : undefined;
+      if (!ghost || !track) continue;
 
-    const mode = findModeById(s.customModes, ghost.soundModeId);
-    audioEngine.applySoundMode(mode, s.dspBypass);
-    audioEngine.setPlaybackSpeed(ghost.speed, ghost.preservesPitch);
+      shuffleVisitedIndices.add(idx);
+      const mode = findModeById(s.customModes, ghost.soundModeId);
+      audioEngine.applySoundMode(mode, s.dspBypass);
+      audioEngine.setPlaybackSpeed(ghost.speed, ghost.preservesPitch);
 
-    const nextLoop: LoopConfig = {
-      ...s.loop,
-      enabled: false,
-      start: ghost.start,
-      end: ghost.end,
-      currentCount: 0,
-      timerEndsAt: null,
-    };
-    audioEngine.setLoopConfig(nextLoop);
-    audioEngine.setGhostBounds({ start: ghost.start, end: ghost.end });
+      const nextLoop: LoopConfig = {
+        ...s.loop,
+        enabled: false,
+        mode: 'infinite',
+        start: ghost.start,
+        end: ghost.end,
+        currentCount: 0,
+        timerEndsAt: null,
+      };
+      audioEngine.setLoopConfig(nextLoop);
+      audioEngine.setGhostBounds({ start: ghost.start, end: ghost.end });
 
-    set({
-      currentTrackId: track.id,
-      activeGhostId: ghost.id,
-      queue,
-      queueIndex: idx,
-      duration: track.duration || 0,
-      currentTime: ghost.start,
-      speed: ghost.speed,
-      preservesPitch: ghost.preservesPitch,
-      activeModeId: mode.id,
-      workingMode: { ...mode, eq: [...mode.eq] },
-      loop: nextLoop,
-    });
+      set({
+        currentTrackId: track.id,
+        activeGhostId: ghost.id,
+        queue,
+        queueIndex: idx,
+        duration: track.duration || 0,
+        currentTime: ghost.start,
+        speed: ghost.speed,
+        preservesPitch: ghost.preservesPitch,
+        activeModeId: mode.id,
+        workingMode: { ...mode, eq: [...mode.eq] },
+        loop: nextLoop,
+      });
 
-    await syncTrackAssets(track, get, set, true, ghost.start);
+      await syncTrackAssets(track, get, set, true, ghost.start);
+      return;
+    }
+
+    const track = s.tracks.find((t) => t.id === item.trackId);
+    if (!track) continue;
+
+    shuffleVisitedIndices.add(idx);
+    await (get().playTrack as (
+      id: string,
+      q?: PlaybackQueueItem[],
+      startAt?: number,
+      idx?: number
+    ) => Promise<void>)(item.trackId, queue, 0, idx);
     return;
   }
-
-  await get().playTrack(item.trackId, queue, 0);
-  set({ queueIndex: idx });
 }

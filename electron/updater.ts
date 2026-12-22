@@ -1,4 +1,4 @@
-import { app, BrowserWindow } from 'electron';
+import { app, BrowserWindow, Notification } from 'electron';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -35,6 +35,30 @@ let statusListeners: ((s: UpdateStatus) => void)[] = [];
 let pendingKind: 'ota' | 'native' | null = null;
 let nativeUpdaterInitialized = false;
 let checkInFlight = false;
+let lastNotifiedVersion: string | null = null;
+
+function notifyUpdateReady(version?: string, notes?: string): void {
+  if (!version || lastNotifiedVersion === version) return;
+  lastNotifiedVersion = version;
+  try {
+    if (!Notification.isSupported()) return;
+    const notif = new Notification({
+      title: `Mise à jour GOATEX MUSIC (${version})`,
+      body: notes || 'Nouvelle mise à jour prête — clique pour appliquer instantanément.',
+    });
+    notif.on('click', () => {
+      const win = BrowserWindow.getAllWindows()[0];
+      if (win && !win.isDestroyed()) {
+        if (win.isMinimized()) win.restore();
+        win.show();
+        win.focus();
+      }
+    });
+    notif.show();
+  } catch {
+    // Ignore OS notification errors
+  }
+}
 
 function getOtaDir(): string {
   return path.join(app.getPath('userData'), 'ota-www');
@@ -164,6 +188,9 @@ function emitStatus(next: Partial<UpdateStatus>): UpdateStatus {
       // Ignore
     }
   }
+  if (currentStatus.state === 'ready' && currentStatus.availableVersion) {
+    notifyUpdateReady(currentStatus.availableVersion, currentStatus.notes);
+  }
   return currentStatus;
 }
 
@@ -261,9 +288,13 @@ function extractZipSafe(zipBuf: Buffer, destDir: string): void {
   }
 }
 
+function getSemverCore(ver: string): string {
+  return ver.replace(/^v/, '').split('+')[0].split('-')[0].trim();
+}
+
 function compareSemver(a: string, b: string): number {
-  const pa = a.replace(/^v/, '').split('.').map((n) => parseInt(n, 10) || 0);
-  const pb = b.replace(/^v/, '').split('.').map((n) => parseInt(n, 10) || 0);
+  const pa = getSemverCore(a).split('.').map((n) => parseInt(n, 10) || 0);
+  const pb = getSemverCore(b).split('.').map((n) => parseInt(n, 10) || 0);
   for (let i = 0; i < 3; i++) {
     if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) - (pb[i] || 0);
   }
@@ -278,6 +309,16 @@ function initNativeElectronUpdater(): void {
     const { autoUpdater } = require('electron-updater');
     autoUpdater.autoDownload = true;
     autoUpdater.autoInstallOnAppQuit = true;
+
+    autoUpdater.on('update-available', (info: { version?: string }) => {
+      emitStatus({
+        state: 'downloading',
+        kind: 'native',
+        availableVersion: info.version ? `v${info.version}` : 'Nouvelle version',
+        notes: 'Téléchargement de la mise à jour Windows…',
+        progress: 5,
+      });
+    });
 
     autoUpdater.on('download-progress', (p: { percent?: number }) => {
       emitStatus({
@@ -325,8 +366,10 @@ export async function checkForUpdates(silent = false): Promise<UpdateStatus> {
 
       const minOk =
         !manifest.minAppVersion || compareSemver(app.getVersion(), manifest.minAppVersion) >= 0;
+      const notDowngrade =
+        !manifest.bundleVersion || compareSemver(manifest.bundleVersion, app.getVersion()) >= 0;
 
-      if (minOk && pendingMeta && pendingMeta.bundleVersion === manifest.bundleVersion) {
+      if (minOk && notDowngrade && pendingMeta && pendingMeta.bundleVersion === manifest.bundleVersion) {
         pendingKind = 'ota';
         return emitStatus({
           state: 'ready',
@@ -339,6 +382,7 @@ export async function checkForUpdates(silent = false): Promise<UpdateStatus> {
 
       if (
         minOk &&
+        notDowngrade &&
         manifest.bundleVersion &&
         manifest.downloadUrl &&
         isAllowedOtaUrl(manifest.downloadUrl) &&
@@ -439,6 +483,7 @@ export async function checkForUpdates(silent = false): Promise<UpdateStatus> {
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     const isNetwork = /fetch|network|ENOTFOUND|ECONN|timeout|abort/i.test(msg);
+    if (pendingKind) return currentStatus;
     if (silent) {
       return emitStatus({ state: 'idle' });
     }

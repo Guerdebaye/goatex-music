@@ -31,6 +31,11 @@ export const LoopCutPanel: React.FC = () => {
   const [startText, setStartText] = useState(formatTime(loop.start, true));
   const [endText, setEndText] = useState(formatTime(loop.end, true));
   const [durText, setDurText] = useState((loop.end - loop.start).toFixed(2));
+  const [countDraft, setCountDraft] = useState(String(loop.targetCount));
+  const [timerDraft, setTimerDraft] = useState(String(loop.timerMinutes));
+  const [rampStartDraft, setRampStartDraft] = useState(String(ramp.startSpeed));
+  const [rampTargetDraft, setRampTargetDraft] = useState(String(ramp.targetSpeed));
+  const [rampStepDraft, setRampStepDraft] = useState(String(ramp.stepPerLoop));
   const [remainingSec, setRemainingSec] = useState<number | null>(null);
 
   useEffect(() => {
@@ -38,6 +43,20 @@ export const LoopCutPanel: React.FC = () => {
     setEndText(formatTime(loop.end, true));
     setDurText(Math.max(0, loop.end - loop.start).toFixed(2));
   }, [loop.start, loop.end]);
+
+  useEffect(() => {
+    setCountDraft(String(loop.targetCount));
+  }, [loop.targetCount]);
+
+  useEffect(() => {
+    setTimerDraft(String(loop.timerMinutes));
+  }, [loop.timerMinutes]);
+
+  useEffect(() => {
+    setRampStartDraft(String(ramp.startSpeed));
+    setRampTargetDraft(String(ramp.targetSpeed));
+    setRampStepDraft(String(ramp.stepPerLoop));
+  }, [ramp.startSpeed, ramp.targetSpeed, ramp.stepPerLoop]);
 
   useEffect(() => {
     if (!loop.enabled || loop.mode !== 'timer' || !loop.timerEndsAt) {
@@ -253,10 +272,21 @@ export const LoopCutPanel: React.FC = () => {
                 type="number"
                 min={1}
                 max={99}
-                value={loop.targetCount}
-                onChange={(e) =>
-                  updateLoop({ targetCount: Math.max(1, Math.min(99, Number(e.target.value) || 1)) })
-                }
+                value={countDraft}
+                onChange={(e) => {
+                  const raw = e.target.value;
+                  setCountDraft(raw);
+                  const n = Number(raw);
+                  if (raw !== '' && Number.isFinite(n) && n >= 1) {
+                    updateLoop({ targetCount: Math.max(1, Math.min(99, Math.round(n))) });
+                  }
+                }}
+                onBlur={() => {
+                  const n = Number(countDraft);
+                  const clamped = Number.isFinite(n) && n >= 1 ? Math.min(99, Math.round(n)) : 1;
+                  updateLoop({ targetCount: clamped });
+                  setCountDraft(String(clamped));
+                }}
                 aria-label="Nombre de répétitions"
                 className="w-10 bg-transparent text-[var(--accent)] font-semibold text-center focus:outline-none"
               />
@@ -275,10 +305,21 @@ export const LoopCutPanel: React.FC = () => {
                 type="number"
                 min={1}
                 max={120}
-                value={loop.timerMinutes}
-                onChange={(e) =>
-                  updateLoop({ timerMinutes: Math.max(1, Math.min(120, Number(e.target.value) || 1)) })
-                }
+                value={timerDraft}
+                onChange={(e) => {
+                  const raw = e.target.value;
+                  setTimerDraft(raw);
+                  const n = Number(raw);
+                  if (raw !== '' && Number.isFinite(n) && n >= 1) {
+                    updateLoop({ timerMinutes: Math.max(1, Math.min(120, Math.round(n))) });
+                  }
+                }}
+                onBlur={() => {
+                  const n = Number(timerDraft);
+                  const clamped = Number.isFinite(n) && n >= 1 ? Math.min(120, Math.round(n)) : 1;
+                  updateLoop({ timerMinutes: clamped });
+                  setTimerDraft(String(clamped));
+                }}
                 aria-label="Minutes du chrono"
                 className="w-10 bg-transparent text-[var(--accent)] font-semibold text-center focus:outline-none"
               />
@@ -351,8 +392,21 @@ export const LoopCutPanel: React.FC = () => {
                 step={0.05}
                 min={0.25}
                 max={3.0}
-                value={ramp.startSpeed}
-                onChange={(e) => updateRamp({ startSpeed: Number(e.target.value) || 0.75 })}
+                value={rampStartDraft}
+                onChange={(e) => {
+                  const raw = e.target.value;
+                  setRampStartDraft(raw);
+                  const n = Number(raw);
+                  if (raw !== '' && Number.isFinite(n) && n >= 0.25 && n <= 3.0) {
+                    updateRamp({ startSpeed: n });
+                  }
+                }}
+                onBlur={() => {
+                  const n = Number(rampStartDraft);
+                  const v = Number.isFinite(n) && n >= 0.25 ? Math.min(3.0, n) : 0.75;
+                  updateRamp({ startSpeed: v });
+                  setRampStartDraft(String(v));
+                }}
                 aria-label="Vitesse départ"
                 className="w-11 bg-transparent text-[var(--emerald)] text-center focus:outline-none"
               />
@@ -362,8 +416,21 @@ export const LoopCutPanel: React.FC = () => {
                 step={0.05}
                 min={0.25}
                 max={3.0}
-                value={ramp.targetSpeed}
-                onChange={(e) => updateRamp({ targetSpeed: Number(e.target.value) || 1.15 })}
+                value={rampTargetDraft}
+                onChange={(e) => {
+                  const raw = e.target.value;
+                  setRampTargetDraft(raw);
+                  const n = Number(raw);
+                  if (raw !== '' && Number.isFinite(n) && n >= 0.25 && n <= 3.0) {
+                    updateRamp({ targetSpeed: n });
+                  }
+                }}
+                onBlur={() => {
+                  const n = Number(rampTargetDraft);
+                  const v = Number.isFinite(n) && n >= 0.25 ? Math.min(3.0, n) : 1.15;
+                  updateRamp({ targetSpeed: v });
+                  setRampTargetDraft(String(v));
+                }}
                 aria-label="Vitesse cible"
                 className="w-11 bg-transparent text-[var(--accent)] text-center focus:outline-none"
               />
@@ -373,8 +440,21 @@ export const LoopCutPanel: React.FC = () => {
                 step={0.01}
                 min={0.01}
                 max={0.5}
-                value={ramp.stepPerLoop}
-                onChange={(e) => updateRamp({ stepPerLoop: Number(e.target.value) || 0.05 })}
+                value={rampStepDraft}
+                onChange={(e) => {
+                  const raw = e.target.value;
+                  setRampStepDraft(raw);
+                  const n = Number(raw);
+                  if (raw !== '' && Number.isFinite(n) && n >= 0.01 && n <= 0.5) {
+                    updateRamp({ stepPerLoop: n });
+                  }
+                }}
+                onBlur={() => {
+                  const n = Number(rampStepDraft);
+                  const v = Number.isFinite(n) && n >= 0.01 ? Math.min(0.5, n) : 0.05;
+                  updateRamp({ stepPerLoop: v });
+                  setRampStepDraft(String(v));
+                }}
                 aria-label="Pas par tour"
                 className="w-10 bg-transparent text-[var(--cyan)] text-center focus:outline-none"
               />

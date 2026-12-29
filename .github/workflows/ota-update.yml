@@ -55,7 +55,8 @@ jobs:
           import zipfile
 
           pkg = json.load(open("package.json", "r", encoding="utf-8"))
-          app_ver = pkg.get("version", "2.0.0")
+          app_ver = pkg.get("version", "3.0.0")
+          min_app_ver = "2.0.0"
           sha = os.environ["GITHUB_SHA"]
           short_sha = sha[:7]
           repo = os.environ["GITHUB_REPOSITORY"]
@@ -76,7 +77,7 @@ jobs:
           bundle_version = f"{app_ver}+{short_sha}"
           manifest = {
               "bundleVersion": bundle_version,
-              "minAppVersion": app_ver,
+              "minAppVersion": min_app_ver,
               "commitSha": sha,
               "builtAt": datetime.datetime.now(datetime.timezone.utc).isoformat().replace("+00:00", "Z"),
               "notes": notes or f"Mise à jour GOATEX MUSIC {bundle_version}",

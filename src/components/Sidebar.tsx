@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { motion } from 'framer-motion';
 import {
   AudioWaveform,
+  BookOpen,
   FileAudio,
   FolderOpen,
   Ghost,
@@ -294,6 +295,24 @@ export const Sidebar: React.FC = () => {
             <span className="hidden lg:inline">Dossier</span>
           </button>
         </div>
+
+        <button
+          type="button"
+          onClick={() => navigate('guide')}
+          title="Guide d’utilisation & Raccourcis (F1)"
+          className={`cursor-pointer w-full flex items-center justify-center lg:justify-between px-2.5 py-2 rounded-xl text-xs font-medium transition-colors ${curNav.section === 'guide'
+            ? 'bg-[var(--accent-soft)] text-[var(--accent)] border border-[var(--accent-border)]'
+            : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-surface-hover)] border border-transparent'
+            }`}
+        >
+          <span className="flex items-center gap-2">
+            <BookOpen className="w-4 h-4 shrink-0 text-[var(--cyan)]" aria-hidden="true" />
+            <span className="hidden lg:inline">Guide rapide</span>
+          </span>
+          <span className="hidden lg:inline font-mono-studio text-[9px] text-[var(--text-muted)]">
+            F1
+          </span>
+        </button>
 
         <button
           type="button"

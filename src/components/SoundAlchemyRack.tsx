@@ -40,10 +40,10 @@ export const SoundAlchemyRack: React.FC = () => {
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div className="flex items-center gap-3.5">
           <div
-            className="hidden sm:flex w-12 h-12 rounded-2xl gx-surface p-1 items-center justify-center shrink-0"
+            className="hidden sm:flex w-12 h-12 items-center justify-center shrink-0"
             title={dspBypass ? 'Alchimie Sonore en pause (Bypass)' : 'Alchimie Sonore active'}
           >
-            <GoatexFox expr={dspBypass ? 'sleep' : 'magic'} className="w-full h-full" />
+            <GoatexFox expr={dspBypass ? 'sleep' : 'magic'} className="w-full h-full drop-shadow-[0_2px_6px_rgba(0,0,0,0.24)]" />
           </div>
           <div>
             <div className="flex items-center gap-2 text-[11px] font-mono-studio uppercase tracking-[0.18em] text-[var(--accent)] font-semibold">

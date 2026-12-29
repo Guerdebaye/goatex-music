@@ -2,6 +2,7 @@ import React from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
   AudioWaveform,
+  BookOpen,
   FileAudio,
   FolderSearch,
   Ghost,
@@ -49,6 +50,7 @@ export const MobileNavBar: React.FC = () => {
     curSection === 'favorites' ||
     curSection === 'clips' ||
     curSection === 'search' ||
+    curSection === 'guide' ||
     curSection === 'settings';
 
   const openFromDrawer = (sec: NavSection) => {
@@ -139,6 +141,7 @@ export const MobileNavBar: React.FC = () => {
                   { id: 'playlists' as NavSection, label: 'Playlists', icon: <ListMusic className="w-4 h-4 text-[var(--accent)]" /> },
                   { id: 'clips' as NavSection, label: 'Clips & Fantômes', icon: <Ghost className="w-4 h-4 text-[var(--cyan)]" /> },
                   { id: 'search' as NavSection, label: 'Recherche', icon: <Search className="w-4 h-4 text-[var(--text-primary)]" /> },
+                  { id: 'guide' as NavSection, label: 'Guide rapide', icon: <BookOpen className="w-4 h-4 text-[var(--accent)]" /> },
                   { id: 'settings' as NavSection, label: 'Profil & À propos', icon: <Settings className="w-4 h-4 text-[var(--text-secondary)]" /> },
                 ].map((item) => (
                   <button

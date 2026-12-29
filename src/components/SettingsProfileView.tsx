@@ -68,14 +68,17 @@ export const SettingsProfileView: React.FC = () => {
   );
 
   const shortcuts = [
+    { keys: 'Espace', desc: 'Lecture / Pause' },
+    { keys: 'N · Maj+→ · Ctrl+→ · ⏭', desc: 'Musique suivante' },
+    { keys: 'P · Maj+← · Ctrl+← · ⏮', desc: 'Musique précédente' },
+    { keys: '← / →', desc: 'Reculer / Avancer de 5 secondes' },
     { keys: 'Ctrl + Alt + C', desc: 'Capture rétroactive GLOBALE (même app réduite)' },
     { keys: 'Ctrl + K', desc: 'Ouvrir la Recherche globale' },
-    { keys: 'Espace', desc: 'Lecture / Pause' },
-    { keys: '← / →', desc: 'Reculer / Avancer de 5 secondes' },
     { keys: '[ / ]', desc: 'Capturer le Point A / Point B sur la tête de lecture' },
     { keys: 'L', desc: 'Activer / désactiver la boucle A–B' },
     { keys: 'M', desc: 'Poser un marqueur repère sur la forme d’onde' },
     { keys: 'Alt + ← / →', desc: 'Navigation Précédent / Suivant entre les écrans' },
+    { keys: 'F1 ou ?', desc: 'Ouvrir le Guide d’utilisation interactif' },
   ];
 
   const themeOptions: { id: ThemeMode; label: string; desc: string; icon: React.ReactNode }[] = [
@@ -541,8 +544,8 @@ export const SettingsProfileView: React.FC = () => {
         <div className="rounded-2xl gx-well p-4 space-y-3 border border-[var(--border-subtle)]">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-3 min-w-0">
-              <div className="w-16 h-16 rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] p-1.5 flex items-center justify-center shrink-0">
-                <GoatexFox expr={previewExpr} trackCursor className="w-full h-full" />
+              <div className="w-16 h-16 flex items-center justify-center shrink-0">
+                <GoatexFox expr={previewExpr} trackCursor className="w-full h-full drop-shadow-[0_4px_10px_rgba(0,0,0,0.25)]" />
               </div>
               <div className="min-w-0">
                 <div className="text-xs font-semibold text-[var(--text-primary)]">

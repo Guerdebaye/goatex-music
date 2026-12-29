@@ -51,23 +51,20 @@ export const GoatexLogo: React.FC<GoatexLogoProps> = ({
   className = '',
 }) => {
   const liveExpr = useLiveMusicFoxExpr(expr);
+  const currentAppVersion = useStudioStore((s) => s.updateStatus.currentAppVersion || '3.0.0');
 
   if (variant === 'sidebar-compact') {
     return (
-      <div
-        className={`w-10 h-10 rounded-xl bg-[var(--bg-surface)] p-1 flex items-center justify-center shadow-[0_2px_10px_rgba(0,0,0,0.16)] border border-[var(--border-subtle)] shrink-0 ${className}`}
-      >
-        <GoatexFox expr={liveExpr} headOnly className="w-full h-full" />
+      <div className={`w-10 h-10 flex items-center justify-center shrink-0 ${className}`}>
+        <GoatexFox expr={liveExpr} headOnly className="w-full h-full drop-shadow-[0_2px_6px_rgba(0,0,0,0.28)]" />
       </div>
     );
   }
 
   if (variant === 'capsule') {
     return (
-      <div
-        className={`h-8 w-8 rounded-xl bg-[var(--bg-surface)] p-0.5 flex items-center justify-center shadow-xs border border-[var(--border-subtle)] shrink-0 ${className}`}
-      >
-        <GoatexFox expr={liveExpr} headOnly className="w-full h-full" />
+      <div className={`h-8 w-8 flex items-center justify-center shrink-0 ${className}`}>
+        <GoatexFox expr={liveExpr} headOnly className="w-full h-full drop-shadow-[0_2px_5px_rgba(0,0,0,0.26)]" />
       </div>
     );
   }
@@ -75,8 +72,8 @@ export const GoatexLogo: React.FC<GoatexLogoProps> = ({
   if (variant === 'hero') {
     return (
       <div className={`inline-flex flex-col items-center gap-2.5 ${className}`}>
-        <div className="w-36 h-36 sm:w-40 sm:h-40 rounded-3xl gx-surface p-3 flex items-center justify-center shadow-[0_14px_40px_rgba(0,0,0,0.22)]">
-          <GoatexFox expr={expr || 'welcome'} trackCursor className="w-full h-full" />
+        <div className="w-36 h-36 sm:w-40 sm:h-40 flex items-center justify-center">
+          <GoatexFox expr={expr || 'welcome'} trackCursor className="w-full h-full drop-shadow-[0_14px_26px_rgba(0,0,0,0.28)]" />
         </div>
         <div className="flex items-center gap-1.5">
           <span className="font-display text-xl font-bold tracking-tight text-[var(--text-primary)]">
@@ -93,15 +90,15 @@ export const GoatexLogo: React.FC<GoatexLogoProps> = ({
   if (variant === 'about') {
     return (
       <div className={`inline-flex items-center gap-5 ${className}`}>
-        <div className="w-24 h-24 rounded-2xl gx-well p-2 flex items-center justify-center shrink-0">
-          <GoatexFox expr={liveExpr} trackCursor className="w-full h-full" />
+        <div className="w-24 h-24 flex items-center justify-center shrink-0">
+          <GoatexFox expr={liveExpr} trackCursor className="w-full h-full drop-shadow-[0_6px_16px_rgba(0,0,0,0.22)]" />
         </div>
         <div className="min-w-0">
           <div className="font-display text-xl font-bold tracking-tight text-[var(--text-primary)]">
             GOATEX MUSIC
           </div>
           <div className="text-xs text-[var(--text-secondary)] mt-0.5">
-            Version 2.0 • Expérience Musicale Hors Ligne
+            Version {currentAppVersion} • Expérience Musicale Hors Ligne
           </div>
           <div className="text-xs text-[var(--text-muted)] mt-1.5">
             GOATEX MUSIC — Designed &amp; Developed by Hyacinthe Guerdebaye Mouledjim.
@@ -111,11 +108,11 @@ export const GoatexLogo: React.FC<GoatexLogoProps> = ({
     );
   }
 
-  // Default: Sidebar brand lockup
+  // Default: Sidebar frameless brand lockup
   return (
     <div className={`flex items-center gap-2.5 ${className}`}>
-      <div className="w-10 h-10 rounded-xl bg-[var(--bg-surface)] p-0.5 shadow-[0_2px_10px_rgba(0,0,0,0.14)] border border-[var(--border-subtle)] shrink-0 flex items-center justify-center">
-        <GoatexFox expr={liveExpr} headOnly className="w-full h-full" />
+      <div className="w-10 h-10 shrink-0 flex items-center justify-center">
+        <GoatexFox expr={liveExpr} headOnly className="w-full h-full drop-shadow-[0_2px_6px_rgba(0,0,0,0.28)]" />
       </div>
       <div className="min-w-0 leading-tight">
         <div className="font-display text-[13px] font-bold tracking-tight text-[var(--text-primary)] truncate">

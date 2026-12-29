@@ -154,54 +154,56 @@ def sample_area(x0, y0, x1, y1):
     return (r_acc / a_acc, g_acc / a_acc, b_acc / a_acc, a_out)
 
 
-def render_white_squircle_icon(size):
+def compute_opaque_bbox(w, h, rgba):
+    min_x, min_y, max_x, max_y = w, h, -1, -1
+    for y in range(h):
+        row = y * w * 4
+        for x in range(w):
+            if rgba[row + x * 4 + 3] > 2:
+                if x < min_x: min_x = x
+                if y < min_y: min_y = y
+                if x > max_x: max_x = x
+                if y > max_y: max_y = y
+    if max_x < min_x or max_y < min_y:
+        return (0.0, 0.0, float(w), float(h))
+    return (float(min_x), float(min_y), float(max_x + 1), float(max_y + 1))
+
+
+bbox_x0, bbox_y0, bbox_x1, bbox_y1 = compute_opaque_bbox(src_w, src_h, src_rgba)
+bbox_w = bbox_x1 - bbox_x0
+bbox_h = bbox_y1 - bbox_y0
+
+
+def render_frameless_icon(size):
+    """Render pure transparent silhouette (no card/frame/background, Microsoft/Notepad style)."""
     out = bytearray(size * size * 4)
-    # Optical margin: logo occupies 80% of width inside a crisp pure-white squircle
-    pad_ratio = 0.80
-    scale = (size * pad_ratio) / max(src_w, src_h)
-    draw_w = src_w * scale
-    draw_h = src_h * scale
+    # Maximize Fox silhouette edge-to-edge cleanly on pure transparent alpha
+    pad_ratio = 0.94
+    scale = (size * pad_ratio) / max(bbox_w, bbox_h)
+    draw_w = bbox_w * scale
+    draw_h = bbox_h * scale
     off_x = (size - draw_w) * 0.5
     off_y = (size - draw_h) * 0.5
-    aa = 2.0 / size
 
     for y in range(size):
-        ny = ((y + 0.5) / size) * 2.0 - 1.0
+        ly0 = bbox_y0 + (y - off_y) / scale
+        ly1 = bbox_y0 + (y + 1.0 - off_y) / scale
+        if ly1 <= bbox_y0 or ly0 >= bbox_y1:
+            continue
         for x in range(size):
-            nx = ((x + 0.5) / size) * 2.0 - 1.0
-            d = sd_rounded_box(nx, ny, 0.92, 0.92, 0.34)
-            mask = max(0.0, min(1.0, 0.5 - d / aa))
-            if mask <= 0.0:
+            lx0 = bbox_x0 + (x - off_x) / scale
+            lx1 = bbox_x0 + (x + 1.0 - off_x) / scale
+            if lx1 <= bbox_x0 or lx0 >= bbox_x1:
                 continue
 
-            # Pure uniform white background (#FFFFFF) with subtle hairline edge separation
-            bg_r = bg_g = bg_b = 255.0
-            d_edge = abs(d + 0.014) - 0.012
-            edge_a = max(0.0, min(1.0, 0.5 - d_edge / aa))
-            if edge_a > 0.0:
-                bg_r = 255.0 * (1 - edge_a * 0.12) + 210.0 * (edge_a * 0.12)
-                bg_g = 255.0 * (1 - edge_a * 0.12) + 218.0 * (edge_a * 0.12)
-                bg_b = 255.0 * (1 - edge_a * 0.12) + 230.0 * (edge_a * 0.12)
-
-            # Composite exact GOATEX logo preserving original proportions
-            lx0 = (x - off_x) / scale
-            ly0 = (y - off_y) / scale
-            lx1 = (x + 1.0 - off_x) / scale
-            ly1 = (y + 1.0 - off_y) / scale
-
-            if lx1 > 0 and ly1 > 0 and lx0 < src_w and ly0 < src_h:
-                lr, lg, lb, la = sample_area(lx0, ly0, lx1, ly1)
-                r = bg_r * (1.0 - la) + lr * la
-                g = bg_g * (1.0 - la) + lg * la
-                b = bg_b * (1.0 - la) + lb * la
-            else:
-                r, g, b = bg_r, bg_g, bg_b
-
+            lr, lg, lb, la = sample_area(lx0, ly0, lx1, ly1)
+            if la <= 1e-4:
+                continue
             idx = (y * size + x) * 4
-            out[idx] = int(max(0, min(255, round(r))))
-            out[idx + 1] = int(max(0, min(255, round(g))))
-            out[idx + 2] = int(max(0, min(255, round(b))))
-            out[idx + 3] = int(max(0, min(255, round(mask * 255.0))))
+            out[idx] = int(max(0, min(255, round(lr))))
+            out[idx + 1] = int(max(0, min(255, round(lg))))
+            out[idx + 2] = int(max(0, min(255, round(lb))))
+            out[idx + 3] = int(max(0, min(255, round(la * 255.0))))
 
     return bytes(out)
 
@@ -242,10 +244,10 @@ def encode_ico_dib(size, rgba_bytes):
     return header + bytes(xor_buf) + bytes(and_buf)
 
 
-sizes = [16, 32, 48, 64, 128, 256]
+sizes = [16, 20, 24, 32, 40, 48, 64, 128, 256]
 ico_images = []
 for s in sizes:
-    rgba = render_white_squircle_icon(s)
+    rgba = render_frameless_icon(s)
     if s == 256:
         p = encode_png(s, s, rgba)
         open("build/icon.png", "wb").write(p)
@@ -255,4 +257,4 @@ for s in sizes:
         ico_images.append((s, encode_ico_dib(s, rgba)))
 
 write_ico("build/icon.ico", ico_images)
-print(f"GOATEX official icons generated from {src_w}x{src_h} master PNG.")
+print(f"GOATEX frameless transparent icons generated from {src_w}x{src_h} master PNG.")

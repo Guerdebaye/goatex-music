@@ -88,7 +88,7 @@ import java.util.zip.ZipInputStream;
 public class MainActivity extends Activity {
 
     private static final String APP_HOST = "goatex.local";
-    private static final String APP_VERSION = "2.0.0";
+    private static final String APP_VERSION = "3.0.0";
     private static final String OTA_MANIFEST_URL =
             "https://github.com/Guerdebaye/goatex-music/releases/download/ota-latest/ota-manifest.json";
     private static final int REQ_AUDIO_PERM = 2001;

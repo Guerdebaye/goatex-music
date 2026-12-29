@@ -71,8 +71,8 @@ let activeMediaHandlers: {
 
 export const DEFAULT_UPDATE_STATUS: UpdateStatus = {
   state: 'idle',
-  currentAppVersion: '2.0.0',
-  currentBundleVersion: 'v2.0.0 (intégré)',
+  currentAppVersion: '3.0.0',
+  currentBundleVersion: 'v3.0.0 (intégré)',
   otaActive: false,
 };
 
@@ -274,6 +274,8 @@ const androidApi: GoatexAPI = {
   windowClose: () => {},
   onGlobalCapture: () => () => {},
   onGlobalPlayPause: () => () => {},
+  onGlobalNextTrack: () => () => {},
+  onGlobalPrevTrack: () => () => {},
   onExportProgress: (callback: (percent: number) => void) => {
     exportProgressListeners.add(callback);
     return () => {
@@ -353,6 +355,8 @@ const fallbackWebApi: GoatexAPI = {
   windowClose: () => {},
   onGlobalCapture: () => () => {},
   onGlobalPlayPause: () => () => {},
+  onGlobalNextTrack: () => () => {},
+  onGlobalPrevTrack: () => () => {},
   onExportProgress: () => () => {},
   getPathForFile: () => '',
   getUpdateStatus: async () => DEFAULT_UPDATE_STATUS,

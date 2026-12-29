@@ -119,6 +119,7 @@ export type NavSection =
   | 'studio'
   | 'clips'
   | 'alchemy'
+  | 'guide'
   | 'settings'
   | 'album'
   | 'artist';
@@ -223,6 +224,8 @@ export interface GoatexAPI {
   windowClose: () => void;
   onGlobalCapture: (callback: () => void) => () => void;
   onGlobalPlayPause: (callback: () => void) => () => void;
+  onGlobalNextTrack: (callback: () => void) => () => void;
+  onGlobalPrevTrack: (callback: () => void) => () => void;
   onExportProgress: (callback: (percent: number) => void) => () => void;
   getPathForFile: (file: File) => string;
   getUpdateStatus: () => Promise<UpdateStatus>;

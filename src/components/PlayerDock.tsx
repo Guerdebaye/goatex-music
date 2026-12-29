@@ -408,6 +408,7 @@ export const PlayerDock: React.FC = () => {
               type="button"
               onClick={() => void prevTrack()}
               aria-label="Morceau précédent"
+              title="Morceau précédent (P, Maj+← ou Ctrl+←)"
               className="cursor-pointer p-2 rounded-full text-[var(--text-primary)] hover:bg-[var(--bg-surface-hover)] transition-colors"
             >
               <SkipBack className="w-4 h-4" fill="currentColor" aria-hidden="true" />
@@ -419,6 +420,7 @@ export const PlayerDock: React.FC = () => {
               whileTap={{ scale: 0.94 }}
               onClick={togglePlay}
               aria-label={isPlaying ? 'Mettre en pause' : 'Lire'}
+              title={isPlaying ? 'Mettre en pause (Espace)' : 'Lire (Espace)'}
               className="cursor-pointer gx-btn-primary w-10 h-10 rounded-full flex items-center justify-center mx-1"
             >
               {isPlaying ? (
@@ -432,6 +434,7 @@ export const PlayerDock: React.FC = () => {
               type="button"
               onClick={() => void nextTrack()}
               aria-label="Morceau suivant"
+              title="Morceau suivant (N, Maj+→ ou Ctrl+→)"
               className="cursor-pointer p-2 rounded-full text-[var(--text-primary)] hover:bg-[var(--bg-surface-hover)] transition-colors"
             >
               <SkipForward className="w-4 h-4" fill="currentColor" aria-hidden="true" />

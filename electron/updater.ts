@@ -166,8 +166,8 @@ function getCurrentStatusBase(): UpdateStatus {
 
 let currentStatus: UpdateStatus = {
   state: 'idle',
-  currentAppVersion: '2.0.0',
-  currentBundleVersion: 'v2.0.0 (intégré)',
+  currentAppVersion: '3.0.0',
+  currentBundleVersion: 'v3.0.0 (intégré)',
   otaActive: false,
 };
 

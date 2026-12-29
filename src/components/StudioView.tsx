@@ -24,10 +24,10 @@ export const StudioView: React.FC = () => {
     <div className="h-full overflow-y-auto px-6 lg:px-8 py-6 space-y-5">
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div className="flex items-center gap-3.5">
-          <div className="hidden sm:flex w-11 h-11 rounded-2xl gx-surface p-1 items-center justify-center shrink-0">
+          <div className="hidden sm:flex w-11 h-11 items-center justify-center shrink-0">
             <GoatexFox
               expr={waveformLoading ? 'loading' : loopEnabled ? 'focus' : 'coding'}
-              className="w-full h-full"
+              className="w-full h-full drop-shadow-[0_2px_6px_rgba(0,0,0,0.24)]"
             />
           </div>
           <div>

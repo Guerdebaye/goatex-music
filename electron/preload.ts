@@ -30,6 +30,16 @@ const api: GoatexAPI = {
     ipcRenderer.on('global-play-pause', handler);
     return () => ipcRenderer.removeListener('global-play-pause', handler);
   },
+  onGlobalNextTrack: (callback: () => void) => {
+    const handler = () => callback();
+    ipcRenderer.on('global-next-track', handler);
+    return () => ipcRenderer.removeListener('global-next-track', handler);
+  },
+  onGlobalPrevTrack: (callback: () => void) => {
+    const handler = () => callback();
+    ipcRenderer.on('global-prev-track', handler);
+    return () => ipcRenderer.removeListener('global-prev-track', handler);
+  },
   onExportProgress: (callback: (percent: number) => void) => {
     const handler = (_ev: Electron.IpcRendererEvent, percent: number) => callback(percent);
     ipcRenderer.on('export-progress', handler);

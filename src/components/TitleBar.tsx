@@ -2,6 +2,7 @@ import React from 'react';
 import {
   ChevronLeft,
   ChevronRight,
+  HelpCircle,
   History,
   Maximize2,
   Minus,
@@ -160,6 +161,20 @@ export const TitleBar: React.FC = () => {
             <PictureInPicture2 className="w-4 h-4" aria-hidden="true" />
           </button>
         )}
+
+        <button
+          type="button"
+          onClick={() => navigate('guide')}
+          title="Guide d’utilisation & Raccourcis (F1)"
+          aria-label="Guide d’utilisation"
+          className={`cursor-pointer p-1.5 rounded-lg transition-colors ${
+            currentSection === 'guide'
+              ? 'text-[var(--accent)] bg-[var(--accent-soft)]'
+              : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-surface-hover)]'
+          }`}
+        >
+          <HelpCircle className="w-4 h-4" aria-hidden="true" />
+        </button>
 
         <button
           type="button"

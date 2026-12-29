@@ -225,7 +225,6 @@ const GoatexStageInner: React.FC = () => {
               <GoatexLogo
                 variant="capsule"
                 expr={stageTab === 'lyrics' ? 'reading' : isPlaying ? 'listening' : 'focus'}
-                className="!bg-white/10 !border-white/15"
               />
               <span className="font-mono-studio text-[10px] uppercase tracking-[0.24em] text-white/60">
                 GOATEX STAGE

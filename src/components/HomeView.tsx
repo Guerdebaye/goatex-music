@@ -3,6 +3,7 @@ import { motion } from 'framer-motion';
 import {
   ArrowRight,
   AudioWaveform,
+  BookOpen,
   Clock,
   FileAudio,
   FolderOpen,
@@ -130,6 +131,14 @@ export const HomeView: React.FC = () => {
                 {isAndroidApp() ? 'Choisir des fichiers' : 'Importer un dossier complet'}
               </span>
             </button>
+            <button
+              type="button"
+              onClick={() => navigate('guide')}
+              className="cursor-pointer gx-btn flex items-center gap-2 px-5 py-3 rounded-full text-sm font-medium"
+            >
+              <BookOpen className="w-4 h-4 text-[var(--accent)]" aria-hidden="true" />
+              <span>Guide d’utilisation</span>
+            </button>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 mt-12 w-full text-left">
@@ -177,9 +186,9 @@ export const HomeView: React.FC = () => {
             type="button"
             onClick={cycleHeroExpr}
             title="Cliquer pour animer le compagnon GOATEX MUSIC"
-            className="hidden sm:flex cursor-pointer w-12 h-12 rounded-2xl gx-surface p-1 items-center justify-center shrink-0 hover:scale-[1.03] transition-transform"
+            className="hidden sm:flex cursor-pointer w-12 h-12 items-center justify-center shrink-0 hover:scale-[1.06] transition-transform"
           >
-            <GoatexFox expr={isPlaying ? 'listening' : heroExpr} trackCursor className="w-full h-full" />
+            <GoatexFox expr={isPlaying ? 'listening' : heroExpr} trackCursor className="w-full h-full drop-shadow-[0_2px_6px_rgba(0,0,0,0.26)]" />
           </button>
           <div>
             <p className="text-xs font-mono-studio uppercase tracking-[0.16em] text-[var(--accent)] font-semibold">
@@ -193,14 +202,24 @@ export const HomeView: React.FC = () => {
           </div>
         </div>
 
-        <button
-          type="button"
-          onClick={() => navigate('studio')}
-          className="cursor-pointer gx-btn flex items-center gap-2 px-3.5 py-2 rounded-full text-xs font-medium"
-        >
-          <AudioWaveform className="w-3.5 h-3.5 text-[var(--accent)]" aria-hidden="true" />
-          <span>Ouvrir l’Atelier A–B</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => navigate('guide')}
+            className="cursor-pointer gx-btn flex items-center gap-2 px-3.5 py-2 rounded-full text-xs font-medium"
+          >
+            <BookOpen className="w-3.5 h-3.5 text-[var(--cyan)]" aria-hidden="true" />
+            <span>Guide</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => navigate('studio')}
+            className="cursor-pointer gx-btn flex items-center gap-2 px-3.5 py-2 rounded-full text-xs font-medium"
+          >
+            <AudioWaveform className="w-3.5 h-3.5 text-[var(--accent)]" aria-hidden="true" />
+            <span>Ouvrir l’Atelier A–B</span>
+          </button>
+        </div>
       </div>
 
       {/* Hero Spotlight Card */}

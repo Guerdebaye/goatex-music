@@ -1133,6 +1133,16 @@ app.whenReady().then(() => {
         mainWindow.webContents.send('global-play-pause');
       }
     });
+    globalShortcut.register('MediaNextTrack', () => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('global-next-track');
+      }
+    });
+    globalShortcut.register('MediaPreviousTrack', () => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('global-prev-track');
+      }
+    });
   } catch {
     // Ignore shortcut contention
   }

@@ -204,35 +204,47 @@ def generate_android_icons():
             return (0.0, 0.0, 0.0, 0.0)
         return (ra / aa, ga / aa, ba / aa, aa / wa)
 
+    def find_bbox():
+        min_x, min_y, max_x, max_y = src_w, src_h, -1, -1
+        for y in range(src_h):
+            row = y * src_w * 4
+            for x in range(src_w):
+                if src_rgba[row + x * 4 + 3] > 2:
+                    if x < min_x: min_x = x
+                    if y < min_y: min_y = y
+                    if x > max_x: max_x = x
+                    if y > max_y: max_y = y
+        if max_x < min_x or max_y < min_y:
+            return (0.0, 0.0, float(src_w), float(src_h))
+        return (float(min_x), float(min_y), float(max_x + 1), float(max_y + 1))
+
+    bx0, by0, bx1, by1 = find_bbox()
+    bw, bh = bx1 - bx0, by1 - by0
+
     def render_icon(size, circle=False):
         out = bytearray(size * size * 4)
-        scale = (size * 0.72) / max(src_w, src_h)
-        off_x = (size - src_w * scale) * 0.5
-        off_y = (size - src_h * scale) * 0.5
-        aa = 2.0 / size
+        pad_ratio = 0.90 if circle else 0.92
+        scale = (size * pad_ratio) / max(bw, bh)
+        off_x = (size - bw * scale) * 0.5
+        off_y = (size - bh * scale) * 0.5
         for y in range(size):
-            ny = ((y + 0.5) / size) * 2.0 - 1.0
+            ly0 = by0 + (y - off_y) / scale
+            ly1 = by0 + (y + 1.0 - off_y) / scale
+            if ly1 <= by0 or ly0 >= by1:
+                continue
             for x in range(size):
-                nx = ((x + 0.5) / size) * 2.0 - 1.0
-                d = (math.hypot(nx, ny) - 0.94) if circle else sd_rounded_box(nx, ny, 0.92, 0.92, 0.34)
-                mask = max(0.0, min(1.0, 0.5 - d / aa))
-                if mask <= 0.0:
+                lx0 = bx0 + (x - off_x) / scale
+                lx1 = bx0 + (x + 1.0 - off_x) / scale
+                if lx1 <= bx0 or lx0 >= bx1:
                     continue
-                r = g = b = 255.0
-                lx0 = (x - off_x) / scale
-                ly0 = (y - off_y) / scale
-                lx1 = (x + 1.0 - off_x) / scale
-                ly1 = (y + 1.0 - off_y) / scale
-                if lx1 > 0 and ly1 > 0 and lx0 < src_w and ly0 < src_h:
-                    lr, lg, lb, la = sample(lx0, ly0, lx1, ly1)
-                    r = 255.0 * (1.0 - la) + lr * la
-                    g = 255.0 * (1.0 - la) + lg * la
-                    b = 255.0 * (1.0 - la) + lb * la
+                lr, lg, lb, la = sample(lx0, ly0, lx1, ly1)
+                if la <= 1e-4:
+                    continue
                 idx = (y * size + x) * 4
-                out[idx] = int(max(0, min(255, round(r))))
-                out[idx + 1] = int(max(0, min(255, round(g))))
-                out[idx + 2] = int(max(0, min(255, round(b))))
-                out[idx + 3] = int(max(0, min(255, round(mask * 255.0))))
+                out[idx] = int(max(0, min(255, round(lr))))
+                out[idx + 1] = int(max(0, min(255, round(lg))))
+                out[idx + 2] = int(max(0, min(255, round(lb))))
+                out[idx + 3] = int(max(0, min(255, round(la * 255.0))))
         return encode_png(size, size, bytes(out))
 
     densities = [
@@ -247,7 +259,7 @@ def generate_android_icons():
         os.makedirs(dpath, exist_ok=True)
         open(os.path.join(dpath, "ic_launcher.png"), "wb").write(render_icon(px, circle=False))
         open(os.path.join(dpath, "ic_launcher_round.png"), "wb").write(render_icon(px, circle=True))
-    print("Generated official white-backed GOATEX Android launcher icons (mdpi..xxxhdpi).")
+    print("Generated frameless transparent GOATEX Android launcher icons (mdpi..xxxhdpi).")
 
 
 def main():
@@ -270,6 +282,13 @@ def main():
     assets_root = os.path.join(BUILD_OUT, "assets")
     www_dir = os.path.join(assets_root, "www")
     shutil.copytree(DIST_DIR, www_dir)
+
+    pkg = json.load(open(os.path.join(ROOT, "package.json"), "r", encoding="utf-8"))
+    app_ver = pkg.get("version", "3.0.0")
+    ver_parts = [int(p) if p.isdigit() else 0 for p in app_ver.split(".")]
+    while len(ver_parts) < 3:
+        ver_parts.append(0)
+    ver_code = str(ver_parts[0] * 10000 + ver_parts[1] * 100 + ver_parts[2])
 
     # 3. Compile Android resources with aapt2
     res_zip = os.path.join(BUILD_OUT, "compiled_res.zip")
@@ -298,9 +317,9 @@ def main():
             "--target-sdk-version",
             "35",
             "--version-code",
-            "200",
+            ver_code,
             "--version-name",
-            "2.0.0",
+            app_ver,
             res_zip,
         ],
         env=env,
@@ -399,10 +418,7 @@ def main():
         )
 
     # 10. Sign APK with v1 + v2 + v3 schemes (required for Xender install on Android 8..16)
-    pkg = json.load(open(os.path.join(ROOT, "package.json"), "r", encoding="utf-8"))
-    ver_parts = pkg.get("version", "2.0.0").split(".")
-    short_ver = ".".join(ver_parts[:2]) if len(ver_parts) >= 2 else "2.0"
-    final_apk = os.path.join(RELEASE_DIR, f"GOATEX-Music-v{short_ver}.apk")
+    final_apk = os.path.join(RELEASE_DIR, f"GOATEX-Music-v{app_ver}.apk")
     run(
         wrap_script_cmd(
             APKSIGNER,

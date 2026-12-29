@@ -14,6 +14,7 @@ import { ExportModal } from './components/ExportModal';
 import { GoatexFox } from './components/GoatexFox';
 import { GoatexSplash } from './components/GoatexSplash';
 import { GoatexStage } from './components/GoatexStage';
+import { GuideView } from './components/GuideView';
 import { HomeView } from './components/HomeView';
 import { MobileNavBar } from './components/MobileNavBar';
 import { PlayerDock } from './components/PlayerDock';
@@ -35,6 +36,8 @@ export const App: React.FC = () => {
   const dismissToast = useStudioStore((s) => s.dismissToast);
   const importPaths = useStudioStore((s) => s.importPaths);
   const togglePlay = useStudioStore((s) => s.togglePlay);
+  const nextTrack = useStudioStore((s) => s.nextTrack);
+  const prevTrack = useStudioStore((s) => s.prevTrack);
   const seek = useStudioStore((s) => s.seek);
   const capturePointA = useStudioStore((s) => s.capturePointA);
   const capturePointB = useStudioStore((s) => s.capturePointB);
@@ -63,6 +66,8 @@ export const App: React.FC = () => {
     const plat = getPlatform();
     const offCapture = plat.onGlobalCapture(() => triggerInstantCapture());
     const offPlayPause = plat.onGlobalPlayPause(() => togglePlay());
+    const offNext = plat.onGlobalNextTrack(() => void nextTrack());
+    const offPrev = plat.onGlobalPrevTrack(() => void prevTrack());
     window.__goatexHandleBack = () => {
       const st = useStudioStore.getState();
       if (st.mobileDrawerOpen) {
@@ -86,8 +91,10 @@ export const App: React.FC = () => {
     return () => {
       offCapture();
       offPlayPause();
+      offNext();
+      offPrev();
     };
-  }, [triggerInstantCapture, togglePlay]);
+  }, [triggerInstantCapture, togglePlay, nextTrack, prevTrack]);
 
   // App Keyboard Navigation & Playback Shortcuts
   useEffect(() => {
@@ -117,22 +124,46 @@ export const App: React.FC = () => {
           target.isContentEditable);
       if (isTyping) return;
 
+      const lower = e.key.toLowerCase();
+
+      if (e.key === 'F1' || (e.key === '?' && !e.ctrlKey && !e.altKey)) {
+        e.preventDefault();
+        navigate('guide');
+        return;
+      }
+
       if (e.code === 'Space') {
         e.preventDefault();
-        togglePlay();
-      } else if (e.key === 'ArrowRight') {
+        if (!e.repeat) togglePlay();
+      } else if (
+        e.key === 'MediaTrackNext' ||
+        (lower === 'n' && !e.ctrlKey && !e.altKey && !e.metaKey) ||
+        ((e.ctrlKey || e.shiftKey) && !e.altKey && e.key === 'ArrowRight') ||
+        (e.key === 'PageDown' && !e.altKey && !e.ctrlKey)
+      ) {
+        e.preventDefault();
+        if (!e.repeat) void nextTrack();
+      } else if (
+        e.key === 'MediaTrackPrevious' ||
+        (lower === 'p' && !e.ctrlKey && !e.altKey && !e.metaKey) ||
+        ((e.ctrlKey || e.shiftKey) && !e.altKey && e.key === 'ArrowLeft') ||
+        (e.key === 'PageUp' && !e.altKey && !e.ctrlKey)
+      ) {
+        e.preventDefault();
+        if (!e.repeat) void prevTrack();
+      } else if (e.key === 'ArrowRight' && !e.ctrlKey && !e.shiftKey && !e.altKey && !e.metaKey) {
         e.preventDefault();
         seek(useStudioStore.getState().currentTime + 5);
-      } else if (e.key === 'ArrowLeft') {
+      } else if (e.key === 'ArrowLeft' && !e.ctrlKey && !e.shiftKey && !e.altKey && !e.metaKey) {
         e.preventDefault();
         seek(useStudioStore.getState().currentTime - 5);
       } else if (e.key === '[') {
         capturePointA();
       } else if (e.key === ']') {
         capturePointB();
-      } else if (e.key.toLowerCase() === 'l' && !e.ctrlKey && !e.altKey) {
-        toggleLoopEnabled();
-      } else if (e.key.toLowerCase() === 'm' && !e.ctrlKey && !e.altKey) {
+      } else if (lower === 'l' && !e.ctrlKey && !e.altKey && !e.metaKey) {
+        if (!e.repeat) toggleLoopEnabled();
+      } else if (lower === 'm' && !e.ctrlKey && !e.altKey && !e.metaKey) {
         addMarkerAt(useStudioStore.getState().currentTime);
       }
     };
@@ -143,6 +174,8 @@ export const App: React.FC = () => {
     goBack,
     goForward,
     togglePlay,
+    nextTrack,
+    prevTrack,
     seek,
     capturePointA,
     capturePointB,
@@ -194,6 +227,8 @@ export const App: React.FC = () => {
         return <ClipsView />;
       case 'alchemy':
         return <SoundAlchemyRack />;
+      case 'guide':
+        return <GuideView />;
       case 'settings':
         return <SettingsProfileView />;
       case 'album':

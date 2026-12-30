@@ -75,8 +75,8 @@ let activeMediaHandlers: {
 
 export const DEFAULT_UPDATE_STATUS: UpdateStatus = {
   state: 'idle',
-  currentAppVersion: '3.1.0',
-  currentBundleVersion: 'v3.1.0 (intégré)',
+  currentAppVersion: '3.1.1',
+  currentBundleVersion: 'v3.1.1 (intégré)',
   otaActive: false,
 };
 

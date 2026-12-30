@@ -45,6 +45,29 @@ function getYtDlpPath(): string {
   return path.join(getBinDir(), process.platform === 'win32' ? 'yt-dlp.exe' : 'yt-dlp');
 }
 
+function getYtDlpEnv(): NodeJS.ProcessEnv {
+  return {
+    ...process.env,
+    PYTHONUTF8: '1',
+    PYTHONIOENCODING: 'utf-8',
+  };
+}
+
+function ensureNodeJsRuntimeArgs(): string[] {
+  if (process.platform !== 'win32') return [];
+  try {
+    const shimPath = path.join(getBinDir(), 'goatex-node.cmd');
+    const desired = `@echo off\r\nset ELECTRON_RUN_AS_NODE=1\r\n"${process.execPath}" %*\r\n`;
+    const cur = fs.existsSync(shimPath) ? fs.readFileSync(shimPath, 'utf-8') : '';
+    if (cur !== desired) {
+      fs.writeFileSync(shimPath, desired, 'utf-8');
+    }
+    return ['--js-runtimes', `node:${shimPath}`];
+  } catch {
+    return [];
+  }
+}
+
 function isYtDlpInstalled(): boolean {
   try {
     const p = getYtDlpPath();
@@ -54,10 +77,14 @@ function isYtDlpInstalled(): boolean {
   }
 }
 
-function runYtDlpCommand(args: string[], timeoutMs = 45000): Promise<{ code: number; stdout: string; stderr: string }> {
+function runYtDlpCommand(args: string[], timeoutMs = 60000): Promise<{ code: number; stdout: string; stderr: string }> {
   return new Promise((resolve) => {
     try {
-      const proc = spawn(getYtDlpPath(), args, { windowsHide: true, shell: false });
+      const proc = spawn(getYtDlpPath(), args, {
+        windowsHide: true,
+        shell: false,
+        env: getYtDlpEnv(),
+      });
       let stdout = '';
       let stderr = '';
       const timer = setTimeout(() => {
@@ -231,7 +258,15 @@ export async function ensureYtDlpEngine(
 function isValidHttpUrl(raw: string): string | null {
   try {
     const trimmed = raw.trim();
-    const u = new URL(trimmed);
+    if (!trimmed) return null;
+    // Extract URL if user pasted share text from TikTok/Facebook/YouTube mobile
+    const urlMatch = trimmed.match(/https?:\/\/[^\s"'<>]+/i);
+    const candidate = urlMatch
+      ? urlMatch[0]
+      : /^[\w.-]+\.[a-z]{2,}(?:\/.*)?$/i.test(trimmed)
+        ? `https://${trimmed}`
+        : trimmed;
+    const u = new URL(candidate);
     if (u.protocol !== 'http:' && u.protocol !== 'https:') return null;
     return u.toString();
   } catch {
@@ -251,7 +286,14 @@ async function fetchThumbnailDataUrl(
     if (!res.ok) return undefined;
     const arr = new Uint8Array(await res.arrayBuffer());
     if (arr.byteLength === 0 || arr.byteLength > 4_000_000) return undefined;
-    return compressCoverBuffer(Buffer.from(arr));
+    const buf = Buffer.from(arr);
+    const compressed = compressCoverBuffer(buf);
+    if (compressed) return compressed;
+    const ct = res.headers.get('content-type')?.split(';')[0]?.trim() || '';
+    if (ct.startsWith('image/') && buf.byteLength <= 1_500_000) {
+      return `data:${ct};base64,${buf.toString('base64')}`;
+    }
+    return undefined;
   } catch {
     return undefined;
   }
@@ -322,8 +364,12 @@ export function registerDownloaderIpc(deps: DownloaderDeps): void {
     }
 
     const ffmpegDir = path.dirname(deps.getFfmpegPath());
+    const jsRuntimeArgs = ensureNodeJsRuntimeArgs();
     const res = await runYtDlpCommand(
       [
+        '--encoding',
+        'utf-8',
+        ...jsRuntimeArgs,
         '--dump-single-json',
         '--no-warnings',
         '--no-playlist',
@@ -332,7 +378,7 @@ export function registerDownloaderIpc(deps: DownloaderDeps): void {
         '--',
         validUrl,
       ],
-      35000
+      60000
     );
 
     if (res.code !== 0 || !res.stdout.trim()) {
@@ -426,8 +472,13 @@ export function registerDownloaderIpc(deps: DownloaderDeps): void {
       const outDir = opts.outputDir || getDefaultDownloadDir();
       fs.mkdirSync(outDir, { recursive: true });
       const ffmpegDir = path.dirname(deps.getFfmpegPath());
+      const jsRuntimeArgs = ensureNodeJsRuntimeArgs();
+      const jobStartedAtMs = Date.now();
 
       const args: string[] = [
+        '--encoding',
+        'utf-8',
+        ...jsRuntimeArgs,
         '--no-playlist',
         '--newline',
         '--progress',
@@ -445,7 +496,7 @@ export function registerDownloaderIpc(deps: DownloaderDeps): void {
         const fmt = opts.audioFormat || 'mp3';
         args.push('-f', 'bestaudio/best', '-x', '--audio-format', fmt, '--audio-quality', '0');
         if (fmt === 'mp3' || fmt === 'm4a') {
-          args.push('--embed-thumbnail');
+          args.push('--embed-thumbnail', '--convert-thumbnails', 'jpg');
         }
       } else {
         const q = opts.videoQuality || '1080';
@@ -460,7 +511,7 @@ export function registerDownloaderIpc(deps: DownloaderDeps): void {
         } else {
           args.push('-f', 'bv*+ba/b', '-S', 'vcodec:h264,acodec:aac');
         }
-        args.push('--merge-output-format', 'mp4', '--embed-thumbnail');
+        args.push('--merge-output-format', 'mp4');
       }
 
       args.push('--', validUrl);
@@ -473,7 +524,11 @@ export function registerDownloaderIpc(deps: DownloaderDeps): void {
       });
 
       return new Promise<DownloadProgressEvent>((resolve) => {
-        const proc = spawn(getYtDlpPath(), args, { windowsHide: true, shell: false });
+        const proc = spawn(getYtDlpPath(), args, {
+          windowsHide: true,
+          shell: false,
+          env: getYtDlpEnv(),
+        });
         activeJobs.set(opts.jobId, proc);
 
         let finalPath = '';
@@ -549,6 +604,31 @@ export function registerDownloaderIpc(deps: DownloaderDeps): void {
             emitProgress(deps.getMainWindow, ev);
             resolve(ev);
             return;
+          }
+
+          if (code === 0 && (!finalPath || !fs.existsSync(finalPath))) {
+            // Fallback: locate newest downloaded media file written in outDir since job started
+            try {
+              const allowedExts =
+                opts.mode === 'audio'
+                  ? ['.mp3', '.m4a', '.wav', '.flac', '.ogg', '.opus']
+                  : ['.mp4', '.mkv', '.webm', '.mov'];
+              const candidates = fs
+                .readdirSync(outDir)
+                .map((name) => path.join(outDir, name))
+                .filter((p) => {
+                  const ext = path.extname(p).toLowerCase();
+                  if (!allowedExts.includes(ext)) return false;
+                  const st = fs.statSync(p);
+                  return st.isFile() && st.size > 1024 && st.mtimeMs >= jobStartedAtMs - 2000;
+                })
+                .sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs);
+              if (candidates.length > 0) {
+                finalPath = candidates[0];
+              }
+            } catch {
+              // Ignore fallback error
+            }
           }
 
           if (code === 0 && finalPath && fs.existsSync(finalPath)) {

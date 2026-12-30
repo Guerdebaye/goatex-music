@@ -68,15 +68,12 @@ export const DownloadView: React.FC = () => {
       setJobs((prev) =>
         prev.map((j) => (j.jobId === ev.jobId ? { ...j, progress: ev } : j))
       );
-      if (ev.status === 'done' && ev.track) {
-        addTracks([ev.track]);
-      }
     });
     return () => {
       offStatus();
       offProg();
     };
-  }, [addTracks]);
+  }, []);
 
   const activeCount = jobs.filter(
     (j) =>
@@ -89,16 +86,20 @@ export const DownloadView: React.FC = () => {
     try {
       const text = await navigator.clipboard.readText();
       if (text?.trim()) {
-        setUrlInput(text.trim());
+        const cleaned = text.trim();
+        setUrlInput(cleaned);
+        if (!inspecting && /https?:\/\//i.test(cleaned)) {
+          void handleInspect(undefined, cleaned);
+        }
       }
     } catch {
       addToast({ title: 'Colle ton lien dans le champ ci-dessous (Ctrl + V)', tone: 'info' });
     }
   };
 
-  const handleInspect = async (e?: React.FormEvent) => {
+  const handleInspect = async (e?: React.FormEvent, explicitUrl?: string) => {
     e?.preventDefault();
-    const cleaned = urlInput.trim();
+    const cleaned = (explicitUrl ?? urlInput).trim();
     if (!cleaned || inspecting) return;
     setInspecting(true);
     setInspectResult(null);
@@ -284,7 +285,8 @@ export const DownloadView: React.FC = () => {
               aria-hidden="true"
             />
             <input
-              type="url"
+              type="text"
+              inputMode="url"
               value={urlInput}
               onChange={(e) => setUrlInput(e.target.value)}
               placeholder="Colle un lien YouTube, TikTok, Facebook…"

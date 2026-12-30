@@ -88,7 +88,7 @@ import java.util.zip.ZipInputStream;
 public class MainActivity extends Activity {
 
     private static final String APP_HOST = "goatex.local";
-    private static final String APP_VERSION = "3.0.0";
+    private static final String APP_VERSION = "3.1.0";
     private static final String OTA_MANIFEST_URL =
             "https://github.com/Guerdebaye/goatex-music/releases/download/ota-latest/ota-manifest.json";
     private static final int REQ_AUDIO_PERM = 2001;
@@ -273,16 +273,33 @@ public class MainActivity extends Activity {
         return Manifest.permission.READ_EXTERNAL_STORAGE;
     }
 
+    private String[] getRequiredMediaPermissions() {
+        if (Build.VERSION.SDK_INT >= 33) {
+            return new String[]{
+                    Manifest.permission.READ_MEDIA_AUDIO,
+                    Manifest.permission.READ_MEDIA_VIDEO
+            };
+        }
+        return new String[]{Manifest.permission.READ_EXTERNAL_STORAGE};
+    }
+
     @Override
     public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
         if (requestCode == REQ_AUDIO_PERM && pendingScanCallbackId != null) {
             String cbId = pendingScanCallbackId;
             pendingScanCallbackId = null;
-            if (grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+            boolean anyGranted = false;
+            for (int r : grantResults) {
+                if (r == PackageManager.PERMISSION_GRANTED) {
+                    anyGranted = true;
+                    break;
+                }
+            }
+            if (anyGranted) {
                 runMediaStoreScan(cbId);
             } else {
-                Toast.makeText(this, "Autorisation audio refusée — utilise « Choisir fichiers ».", Toast.LENGTH_LONG).show();
+                Toast.makeText(this, "Autorisation média refusée — utilise « Choisir fichiers ».", Toast.LENGTH_LONG).show();
                 sendJsCallback(cbId, "[]");
             }
         }
@@ -332,88 +349,173 @@ public class MainActivity extends Activity {
         executor.execute(() -> {
             JSONArray tracks = new JSONArray();
             ContentResolver cr = getContentResolver();
-            Uri collection = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI;
-            String[] projection = new String[]{
-                    MediaStore.Audio.Media._ID,
-                    MediaStore.Audio.Media.TITLE,
-                    MediaStore.Audio.Media.ARTIST,
-                    MediaStore.Audio.Media.ALBUM,
-                    MediaStore.Audio.Media.DURATION,
-                    MediaStore.Audio.Media.SIZE,
-                    MediaStore.Audio.Media.MIME_TYPE,
-                    MediaStore.Audio.Media.DISPLAY_NAME,
-                    MediaStore.Audio.Media.DATA
-            };
-            String selection = MediaStore.Audio.Media.IS_MUSIC + " != 0 OR "
-                    + MediaStore.Audio.Media.DURATION + " >= 500 OR "
-                    + MediaStore.Audio.Media.MIME_TYPE + " LIKE 'audio/%'";
-            String sortOrder = MediaStore.Audio.Media.DATE_ADDED + " DESC";
 
-            try (Cursor cursor = cr.query(collection, projection, selection, null, sortOrder)) {
-                if (cursor != null) {
-                    int idxId = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media._ID);
-                    int idxTitle = cursor.getColumnIndex(MediaStore.Audio.Media.TITLE);
-                    int idxArtist = cursor.getColumnIndex(MediaStore.Audio.Media.ARTIST);
-                    int idxAlbum = cursor.getColumnIndex(MediaStore.Audio.Media.ALBUM);
-                    int idxDur = cursor.getColumnIndex(MediaStore.Audio.Media.DURATION);
-                    int idxSize = cursor.getColumnIndex(MediaStore.Audio.Media.SIZE);
-                    int idxMime = cursor.getColumnIndex(MediaStore.Audio.Media.MIME_TYPE);
-                    int idxName = cursor.getColumnIndex(MediaStore.Audio.Media.DISPLAY_NAME);
-                    int idxData = cursor.getColumnIndex(MediaStore.Audio.Media.DATA);
+            // 1. Scan Audio Library
+            if (Build.VERSION.SDK_INT < 33 || checkSelfPermission(Manifest.permission.READ_MEDIA_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                Uri collection = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI;
+                String[] projection = new String[]{
+                        MediaStore.Audio.Media._ID,
+                        MediaStore.Audio.Media.TITLE,
+                        MediaStore.Audio.Media.ARTIST,
+                        MediaStore.Audio.Media.ALBUM,
+                        MediaStore.Audio.Media.DURATION,
+                        MediaStore.Audio.Media.SIZE,
+                        MediaStore.Audio.Media.MIME_TYPE,
+                        MediaStore.Audio.Media.DISPLAY_NAME,
+                        MediaStore.Audio.Media.DATA
+                };
+                String selection = MediaStore.Audio.Media.IS_MUSIC + " != 0 OR "
+                        + MediaStore.Audio.Media.DURATION + " >= 500 OR "
+                        + MediaStore.Audio.Media.MIME_TYPE + " LIKE 'audio/%'";
+                String sortOrder = MediaStore.Audio.Media.DATE_ADDED + " DESC";
 
-                    int count = 0;
-                    while (cursor.moveToNext() && count < 2000) {
-                        long id = cursor.getLong(idxId);
-                        Uri contentUri = ContentUris.withAppendedId(collection, id);
-                        String uriStr = contentUri.toString();
+                try (Cursor cursor = cr.query(collection, projection, selection, null, sortOrder)) {
+                    if (cursor != null) {
+                        int idxId = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media._ID);
+                        int idxTitle = cursor.getColumnIndex(MediaStore.Audio.Media.TITLE);
+                        int idxArtist = cursor.getColumnIndex(MediaStore.Audio.Media.ARTIST);
+                        int idxAlbum = cursor.getColumnIndex(MediaStore.Audio.Media.ALBUM);
+                        int idxDur = cursor.getColumnIndex(MediaStore.Audio.Media.DURATION);
+                        int idxSize = cursor.getColumnIndex(MediaStore.Audio.Media.SIZE);
+                        int idxMime = cursor.getColumnIndex(MediaStore.Audio.Media.MIME_TYPE);
+                        int idxName = cursor.getColumnIndex(MediaStore.Audio.Media.DISPLAY_NAME);
+                        int idxData = cursor.getColumnIndex(MediaStore.Audio.Media.DATA);
 
-                        String displayName = idxName >= 0 ? cursor.getString(idxName) : null;
-                        String title = idxTitle >= 0 ? cursor.getString(idxTitle) : null;
-                        if (title == null || title.trim().isEmpty()) {
-                            title = stripExtension(displayName != null ? displayName : "Piste audio");
+                        int count = 0;
+                        while (cursor.moveToNext() && count < 1800) {
+                            long id = cursor.getLong(idxId);
+                            Uri contentUri = ContentUris.withAppendedId(collection, id);
+                            String uriStr = contentUri.toString();
+
+                            String displayName = idxName >= 0 ? cursor.getString(idxName) : null;
+                            String title = idxTitle >= 0 ? cursor.getString(idxTitle) : null;
+                            if (title == null || title.trim().isEmpty()) {
+                                title = stripExtension(displayName != null ? displayName : "Piste audio");
+                            }
+                            String artist = idxArtist >= 0 ? cursor.getString(idxArtist) : null;
+                            if (artist == null || artist.trim().isEmpty() || "<unknown>".equalsIgnoreCase(artist)) {
+                                artist = "Artiste inconnu";
+                            }
+                            String album = idxAlbum >= 0 ? cursor.getString(idxAlbum) : null;
+                            if (album == null || album.trim().isEmpty() || "<unknown>".equalsIgnoreCase(album)) {
+                                album = "Bibliothèque locale";
+                            }
+
+                            long durMs = idxDur >= 0 ? cursor.getLong(idxDur) : 0;
+                            long size = idxSize >= 0 ? cursor.getLong(idxSize) : 0;
+                            String mime = idxMime >= 0 ? cursor.getString(idxMime) : "";
+                            String realPath = idxData >= 0 ? cursor.getString(idxData) : null;
+                            if (realPath != null && !realPath.isEmpty()) {
+                                uriToFilePathCache.put(uriStr, realPath);
+                            }
+
+                            String format = detectFormat(displayName, mime);
+                            String coverDataUrl = count < 260 ? extractCoverThumbnail(contentUri, false) : null;
+
+                            JSONObject obj = new JSONObject();
+                            obj.put("id", sha1Short(uriStr));
+                            obj.put("filePath", uriStr);
+                            obj.put("title", title);
+                            obj.put("artist", artist);
+                            obj.put("album", album);
+                            obj.put("duration", durMs / 1000.0);
+                            obj.put("format", format);
+                            obj.put("fileSize", size);
+                            if (coverDataUrl != null) obj.put("coverDataUrl", coverDataUrl);
+                            obj.put("addedAt", System.currentTimeMillis() - count);
+                            obj.put("isFavorite", false);
+                            obj.put("playCount", 0);
+                            if (realPath != null && realPath.contains("GOATEX Clips")) {
+                                obj.put("isExportedClip", true);
+                            }
+                            tracks.put(obj);
+                            count++;
                         }
-                        String artist = idxArtist >= 0 ? cursor.getString(idxArtist) : null;
-                        if (artist == null || artist.trim().isEmpty() || "<unknown>".equalsIgnoreCase(artist)) {
-                            artist = "Artiste inconnu";
-                        }
-                        String album = idxAlbum >= 0 ? cursor.getString(idxAlbum) : null;
-                        if (album == null || album.trim().isEmpty() || "<unknown>".equalsIgnoreCase(album)) {
-                            album = "Bibliothèque locale";
-                        }
-
-                        long durMs = idxDur >= 0 ? cursor.getLong(idxDur) : 0;
-                        long size = idxSize >= 0 ? cursor.getLong(idxSize) : 0;
-                        String mime = idxMime >= 0 ? cursor.getString(idxMime) : "";
-                        String realPath = idxData >= 0 ? cursor.getString(idxData) : null;
-                        if (realPath != null && !realPath.isEmpty()) {
-                            uriToFilePathCache.put(uriStr, realPath);
-                        }
-
-                        String format = detectFormat(displayName, mime);
-                        String coverDataUrl = count < 300 ? extractCoverThumbnail(contentUri) : null;
-
-                        JSONObject obj = new JSONObject();
-                        obj.put("id", sha1Short(uriStr));
-                        obj.put("filePath", uriStr);
-                        obj.put("title", title);
-                        obj.put("artist", artist);
-                        obj.put("album", album);
-                        obj.put("duration", durMs / 1000.0);
-                        obj.put("format", format);
-                        obj.put("fileSize", size);
-                        if (coverDataUrl != null) obj.put("coverDataUrl", coverDataUrl);
-                        obj.put("addedAt", System.currentTimeMillis() - count);
-                        obj.put("isFavorite", false);
-                        obj.put("playCount", 0);
-                        if (realPath != null && realPath.contains("GOATEX Clips")) {
-                            obj.put("isExportedClip", true);
-                        }
-                        tracks.put(obj);
-                        count++;
                     }
+                } catch (Exception ignored) {
                 }
-            } catch (Exception ignored) {
             }
+
+            // 2. Scan Local Video Library (displays both video frames & sound!)
+            if (Build.VERSION.SDK_INT < 33 || checkSelfPermission(Manifest.permission.READ_MEDIA_VIDEO) == PackageManager.PERMISSION_GRANTED) {
+                Uri videoCol = MediaStore.Video.Media.EXTERNAL_CONTENT_URI;
+                String[] vProj = new String[]{
+                        MediaStore.Video.Media._ID,
+                        MediaStore.Video.Media.TITLE,
+                        MediaStore.Video.Media.ARTIST,
+                        MediaStore.Video.Media.ALBUM,
+                        MediaStore.Video.Media.DURATION,
+                        MediaStore.Video.Media.SIZE,
+                        MediaStore.Video.Media.MIME_TYPE,
+                        MediaStore.Video.Media.DISPLAY_NAME,
+                        MediaStore.Video.Media.DATA
+                };
+                String vSort = MediaStore.Video.Media.DATE_ADDED + " DESC";
+                try (Cursor vCur = cr.query(videoCol, vProj, MediaStore.Video.Media.DURATION + " >= 500", null, vSort)) {
+                    if (vCur != null) {
+                        int idxId = vCur.getColumnIndexOrThrow(MediaStore.Video.Media._ID);
+                        int idxTitle = vCur.getColumnIndex(MediaStore.Video.Media.TITLE);
+                        int idxArtist = vCur.getColumnIndex(MediaStore.Video.Media.ARTIST);
+                        int idxAlbum = vCur.getColumnIndex(MediaStore.Video.Media.ALBUM);
+                        int idxDur = vCur.getColumnIndex(MediaStore.Video.Media.DURATION);
+                        int idxSize = vCur.getColumnIndex(MediaStore.Video.Media.SIZE);
+                        int idxMime = vCur.getColumnIndex(MediaStore.Video.Media.MIME_TYPE);
+                        int idxName = vCur.getColumnIndex(MediaStore.Video.Media.DISPLAY_NAME);
+                        int idxData = vCur.getColumnIndex(MediaStore.Video.Media.DATA);
+
+                        int vCount = 0;
+                        while (vCur.moveToNext() && vCount < 400) {
+                            long id = vCur.getLong(idxId);
+                            Uri contentUri = ContentUris.withAppendedId(videoCol, id);
+                            String uriStr = contentUri.toString();
+
+                            String displayName = idxName >= 0 ? vCur.getString(idxName) : null;
+                            String title = idxTitle >= 0 ? vCur.getString(idxTitle) : null;
+                            if (title == null || title.trim().isEmpty()) {
+                                title = stripExtension(displayName != null ? displayName : "Vidéo locale");
+                            }
+                            String artist = idxArtist >= 0 ? vCur.getString(idxArtist) : null;
+                            if (artist == null || artist.trim().isEmpty() || "<unknown>".equalsIgnoreCase(artist)) {
+                                artist = "Vidéo locale";
+                            }
+                            String album = idxAlbum >= 0 ? vCur.getString(idxAlbum) : null;
+                            if (album == null || album.trim().isEmpty() || "<unknown>".equalsIgnoreCase(album)) {
+                                album = "Vidéos GOATEX";
+                            }
+
+                            long durMs = idxDur >= 0 ? vCur.getLong(idxDur) : 0;
+                            long size = idxSize >= 0 ? vCur.getLong(idxSize) : 0;
+                            String mime = idxMime >= 0 ? vCur.getString(idxMime) : "";
+                            String realPath = idxData >= 0 ? vCur.getString(idxData) : null;
+                            if (realPath != null && !realPath.isEmpty()) {
+                                uriToFilePathCache.put(uriStr, realPath);
+                            }
+
+                            String format = detectFormat(displayName, mime);
+                            String coverDataUrl = vCount < 100 ? extractCoverThumbnail(contentUri, true) : null;
+
+                            JSONObject obj = new JSONObject();
+                            obj.put("id", sha1Short(uriStr));
+                            obj.put("filePath", uriStr);
+                            obj.put("title", title);
+                            obj.put("artist", artist);
+                            obj.put("album", album);
+                            obj.put("duration", durMs / 1000.0);
+                            obj.put("format", format);
+                            obj.put("fileSize", size);
+                            if (coverDataUrl != null) obj.put("coverDataUrl", coverDataUrl);
+                            obj.put("addedAt", System.currentTimeMillis() - vCount);
+                            obj.put("isFavorite", false);
+                            obj.put("isVideo", true);
+                            obj.put("playCount", 0);
+                            tracks.put(obj);
+                            vCount++;
+                        }
+                    }
+                } catch (Exception ignored) {
+                }
+            }
+
             sendJsCallback(callbackId, tracks.toString());
         });
     }
@@ -427,15 +529,22 @@ public class MainActivity extends Activity {
             String mime = getContentResolver().getType(uri);
 
             mmr.setDataSource(this, uri);
+            String hasVidStr = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_VIDEO);
+            boolean isVideo = "yes".equalsIgnoreCase(hasVidStr)
+                    || (mime != null && mime.startsWith("video/"))
+                    || (displayName != null && displayName.toLowerCase(Locale.ROOT).matches(".*\\.(mp4|webm|mkv|mov|m4v|avi)$"));
+
             String title = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE);
             if (title == null || title.trim().isEmpty()) {
-                title = stripExtension(displayName != null ? displayName : "Piste audio");
+                title = stripExtension(displayName != null ? displayName : (isVideo ? "Vidéo locale" : "Piste audio"));
             }
             String artist = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST);
-            if (artist == null || artist.trim().isEmpty()) artist = "Artiste inconnu";
+            if (artist == null || artist.trim().isEmpty()) artist = isVideo ? "Vidéo locale" : "Artiste inconnu";
             String album = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM);
             if (album == null || album.trim().isEmpty()) {
-                album = isExportedClip ? "Clips Exportés — GOATEX MUSIC" : "Bibliothèque locale";
+                album = isExportedClip
+                        ? "Clips Exportés — GOATEX MUSIC"
+                        : isVideo ? "Vidéos GOATEX" : "Bibliothèque locale";
             }
 
             String durStr = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION);
@@ -447,6 +556,15 @@ public class MainActivity extends Activity {
             byte[] pic = mmr.getEmbeddedPicture();
             if (pic != null && pic.length > 0) {
                 coverDataUrl = compressCoverToDataUrl(pic);
+            } else if (isVideo) {
+                Bitmap frame = mmr.getFrameAtTime(1_500_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC);
+                if (frame == null) {
+                    frame = mmr.getFrameAtTime(0L);
+                }
+                if (frame != null) {
+                    coverDataUrl = compressBitmapToDataUrl(frame);
+                    frame.recycle();
+                }
             }
 
             JSONObject obj = new JSONObject();
@@ -462,6 +580,7 @@ public class MainActivity extends Activity {
             if (coverDataUrl != null) obj.put("coverDataUrl", coverDataUrl);
             obj.put("addedAt", System.currentTimeMillis());
             obj.put("isFavorite", false);
+            if (isVideo) obj.put("isVideo", true);
             obj.put("isExportedClip", isExportedClip);
             obj.put("playCount", 0);
             return obj;
@@ -475,13 +594,22 @@ public class MainActivity extends Activity {
         }
     }
 
-    private String extractCoverThumbnail(Uri uri) {
+    private String extractCoverThumbnail(Uri uri, boolean isVideo) {
         MediaMetadataRetriever mmr = new MediaMetadataRetriever();
         try {
             mmr.setDataSource(this, uri);
             byte[] pic = mmr.getEmbeddedPicture();
             if (pic != null && pic.length > 0) {
                 return compressCoverToDataUrl(pic);
+            }
+            if (isVideo) {
+                Bitmap frame = mmr.getFrameAtTime(1_500_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC);
+                if (frame == null) frame = mmr.getFrameAtTime(0L);
+                if (frame != null) {
+                    String dataUrl = compressBitmapToDataUrl(frame);
+                    frame.recycle();
+                    return dataUrl;
+                }
             }
         } catch (Exception ignored) {
         } finally {
@@ -491,6 +619,25 @@ public class MainActivity extends Activity {
             }
         }
         return null;
+    }
+
+    private String compressBitmapToDataUrl(Bitmap bmp) {
+        try {
+            int w = bmp.getWidth();
+            int h = bmp.getHeight();
+            int maxDim = Math.max(w, h);
+            Bitmap scaled = bmp;
+            if (maxDim > 320 && w > 0 && h > 0) {
+                float r = 320f / maxDim;
+                scaled = Bitmap.createScaledBitmap(bmp, Math.max(1, Math.round(w * r)), Math.max(1, Math.round(h * r)), true);
+            }
+            ByteArrayOutputStream baos = new ByteArrayOutputStream();
+            scaled.compress(Bitmap.CompressFormat.JPEG, 76, baos);
+            if (scaled != bmp) scaled.recycle();
+            return "data:image/jpeg;base64," + Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP);
+        } catch (Exception e) {
+            return null;
+        }
     }
 
     private String compressCoverToDataUrl(byte[] rawBytes) {
@@ -568,10 +715,12 @@ public class MainActivity extends Activity {
         if (low.endsWith(".wav")) return "audio/wav";
         if (low.endsWith(".flac")) return "audio/flac";
         if (low.endsWith(".ogg") || low.endsWith(".oga")) return "audio/ogg";
-        if (low.endsWith(".m4a") || low.endsWith(".mp4")) return "audio/mp4";
+        if (low.endsWith(".m4a")) return "audio/mp4";
+        if (low.endsWith(".mp4") || low.endsWith(".m4v") || low.endsWith(".mov")) return "video/mp4";
         if (low.endsWith(".aac")) return "audio/aac";
         if (low.endsWith(".opus")) return "audio/opus";
-        if (low.endsWith(".webm")) return "audio/webm";
+        if (low.endsWith(".webm")) return "video/webm";
+        if (low.endsWith(".mkv")) return "video/x-matroska";
         return "audio/mpeg";
     }
 
@@ -652,12 +801,23 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public void scanDeviceAudio(String callbackId) {
-            String perm = getRequiredAudioPermission();
-            if (checkSelfPermission(perm) == PackageManager.PERMISSION_GRANTED) {
+            String[] perms = getRequiredMediaPermissions();
+            boolean anyGranted = false;
+            List<String> toRequest = new ArrayList<>();
+            for (String p : perms) {
+                if (checkSelfPermission(p) == PackageManager.PERMISSION_GRANTED) {
+                    anyGranted = true;
+                } else {
+                    toRequest.add(p);
+                }
+            }
+            if (toRequest.isEmpty() || anyGranted && Build.VERSION.SDK_INT < 33) {
                 runMediaStoreScan(callbackId);
-            } else {
+            } else if (!toRequest.isEmpty()) {
                 pendingScanCallbackId = callbackId;
-                runOnUiThread(() -> requestPermissions(new String[]{perm}, REQ_AUDIO_PERM));
+                runOnUiThread(() -> requestPermissions(toRequest.toArray(new String[0]), REQ_AUDIO_PERM));
+            } else {
+                runMediaStoreScan(callbackId);
             }
         }
 
@@ -667,7 +827,8 @@ public class MainActivity extends Activity {
             runOnUiThread(() -> {
                 Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
                 intent.addCategory(Intent.CATEGORY_OPENABLE);
-                intent.setType("audio/*");
+                intent.setType("*/*");
+                intent.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"audio/*", "video/*"});
                 intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
                 intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
                 startActivityForResult(intent, REQ_PICK_AUDIO);

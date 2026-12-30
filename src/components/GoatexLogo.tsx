@@ -37,7 +37,8 @@ function useLiveMusicFoxExpr(explicit?: FoxExpression): FoxExpression {
   if (section === 'alchemy' || activeModeId !== 'studio-flat') return 'magic';
   if (section === 'clips' || section === 'playlists') return 'flashcards';
   if (section === 'studio') return 'coding';
-  if (section === 'search') return 'guiding';
+  if (section === 'download') return 'loading';
+  if (section === 'search' || section === 'guide') return 'guiding';
   return 'idle';
 }
 

@@ -12,6 +12,7 @@ export interface Track {
   coverDataUrl?: string;
   addedAt: number;
   isFavorite: boolean;
+  isVideo?: boolean;
   isExportedClip?: boolean;
   sourceTrackTitle?: string;
   needsTranscode?: boolean;
@@ -119,6 +120,7 @@ export type NavSection =
   | 'studio'
   | 'clips'
   | 'alchemy'
+  | 'download'
   | 'guide'
   | 'settings'
   | 'album'
@@ -205,6 +207,53 @@ export interface UpdateStatus {
   error?: string;
 }
 
+export type DownloadMode = 'video' | 'audio';
+export type DownloadAudioFormat = 'mp3' | 'm4a' | 'wav' | 'flac';
+
+export interface MediaInspectResult {
+  success: boolean;
+  url: string;
+  title?: string;
+  uploader?: string;
+  duration?: number;
+  thumbnailDataUrl?: string;
+  extractor?: string;
+  videoHeights?: number[];
+  error?: string;
+}
+
+export interface DownloadMediaOptions {
+  jobId: string;
+  url: string;
+  mode: DownloadMode;
+  videoQuality: string; // 'best' | '2160' | '1440' | '1080' | '720' | '480' | '360'
+  audioFormat: DownloadAudioFormat;
+  outputDir?: string;
+}
+
+export interface DownloadProgressEvent {
+  jobId: string;
+  status: 'preparing' | 'downloading' | 'processing' | 'done' | 'error' | 'canceled';
+  percent: number;
+  speed?: string;
+  eta?: string;
+  detail?: string;
+  outputPath?: string;
+  track?: Track;
+  error?: string;
+}
+
+export interface DownloaderStatus {
+  supported: boolean;
+  engineReady: boolean;
+  engineVersion?: string;
+  updating?: boolean;
+  progress?: number;
+  defaultDownloadDir: string;
+  detail?: string;
+  error?: string;
+}
+
 export interface GoatexAPI {
   loadData: () => Promise<PersistedData>;
   saveData: (data: PersistedData) => Promise<boolean>;
@@ -233,6 +282,15 @@ export interface GoatexAPI {
   applyUpdate: () => Promise<void>;
   rollbackOta: () => Promise<void>;
   onUpdateStatus: (callback: (status: UpdateStatus) => void) => () => void;
+  getDownloaderStatus: () => Promise<DownloaderStatus>;
+  ensureDownloaderEngine: () => Promise<DownloaderStatus>;
+  updateDownloaderEngine: () => Promise<DownloaderStatus>;
+  chooseDownloadDir: () => Promise<string | null>;
+  inspectMediaUrl: (url: string) => Promise<MediaInspectResult>;
+  startMediaDownload: (options: DownloadMediaOptions) => Promise<DownloadProgressEvent>;
+  cancelMediaDownload: (jobId: string) => Promise<boolean>;
+  onDownloadProgress: (callback: (ev: DownloadProgressEvent) => void) => () => void;
+  onDownloaderStatus: (callback: (st: DownloaderStatus) => void) => () => void;
 }
 
 declare global {

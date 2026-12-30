@@ -26,6 +26,7 @@ import { useStudioStore } from '../store/useStudioStore';
 import { getAlbumKey } from '../utils/library';
 import { clamp, formatTime } from '../utils/time';
 import { ArtworkCover } from './ArtworkCover';
+import { VideoSurface } from './VideoSurface';
 
 export const PlayerDock: React.FC = () => {
   const tracks = useStudioStore((s) => s.tracks);
@@ -248,12 +249,18 @@ export const PlayerDock: React.FC = () => {
           onClick={() => currentTrack && setStageOpen(true)}
           className="cursor-pointer flex items-center gap-2.5 min-w-0 flex-1"
         >
-          <ArtworkCover
-            src={currentTrack?.coverDataUrl}
-            label={currentTrack?.title || 'GOATEX'}
-            sizeClass="w-11 h-11"
-            roundedClass="rounded-xl"
-          />
+          {currentTrack?.isVideo ? (
+            <div className="w-14 h-10 rounded-xl overflow-hidden shrink-0 border border-[var(--border-subtle)] bg-black">
+              <VideoSurface slotId="dock-mobile" priority={3} fit="cover" />
+            </div>
+          ) : (
+            <ArtworkCover
+              src={currentTrack?.coverDataUrl}
+              label={currentTrack?.title || 'GOATEX'}
+              sizeClass="w-11 h-11"
+              roundedClass="rounded-xl"
+            />
+          )}
           <div className="min-w-0 flex-1">
             <div className="text-xs font-semibold text-[var(--text-primary)] truncate">
               {activeGhost ? activeGhost.name : currentTrack ? currentTrack.title : 'Prêt à écouter'}
@@ -314,20 +321,26 @@ export const PlayerDock: React.FC = () => {
             whileTap={{ scale: 0.96 }}
             onClick={() => currentTrack && setStageOpen(true)}
             aria-label="Ouvrir le lecteur plein écran GOATEX Stage"
-            title="Ouvrir GOATEX Stage (Plein écran)"
-            className="cursor-pointer shrink-0 relative rounded-xl"
+            title={currentTrack?.isVideo ? 'Afficher la vidéo en grand (GOATEX Stage)' : 'Ouvrir GOATEX Stage (Plein écran)'}
+            className="cursor-pointer shrink-0 relative rounded-xl overflow-hidden"
             style={{
               boxShadow: currentTrack
                 ? '0 6px 20px rgba(var(--artwork-rgb), 0.32)'
                 : undefined,
             }}
           >
-            <ArtworkCover
-              src={currentTrack?.coverDataUrl}
-              label={currentTrack?.title || 'GOATEX'}
-              sizeClass="w-12 h-12"
-              roundedClass="rounded-xl"
-            />
+            {currentTrack?.isVideo ? (
+              <div className="w-16 h-11 rounded-xl overflow-hidden border border-[var(--border-subtle)] bg-black">
+                <VideoSurface slotId="dock-desktop" priority={2} fit="cover" />
+              </div>
+            ) : (
+              <ArtworkCover
+                src={currentTrack?.coverDataUrl}
+                label={currentTrack?.title || 'GOATEX'}
+                sizeClass="w-12 h-12"
+                roundedClass="rounded-xl"
+              />
+            )}
           </motion.button>
 
           <div className="min-w-0 flex-1">

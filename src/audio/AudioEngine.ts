@@ -20,7 +20,9 @@ export interface EngineCallbacks {
 }
 
 class StudioAudioEngine {
-  private audio: HTMLAudioElement;
+  private audio: HTMLVideoElement;
+  private videoSlots = new Map<string, { priority: number; host: HTMLElement }>();
+  private parkHost: HTMLElement | null = null;
   private ctx: AudioContext | null = null;
   private sourceNode: MediaElementAudioSourceNode | null = null;
   private loopGain: GainNode | null = null;
@@ -86,9 +88,21 @@ class StudioAudioEngine {
   private lastUiEmit = 0;
 
   constructor() {
-    this.audio = new Audio();
-    this.audio.crossOrigin = 'anonymous';
-    this.audio.preload = 'auto';
+    const vid = document.createElement('video');
+    vid.crossOrigin = 'anonymous';
+    vid.preload = 'auto';
+    vid.playsInline = true;
+    vid.setAttribute('playsinline', '');
+    vid.setAttribute('webkit-playsinline', '');
+    vid.style.width = '100%';
+    vid.style.height = '100%';
+    vid.style.objectFit = 'contain';
+    vid.style.display = 'block';
+    this.audio = vid;
+    this.syncVideoHost();
+    if (typeof window !== 'undefined') {
+      window.addEventListener('resize', () => this.syncVideoHost(), { passive: true });
+    }
 
     this.audio.addEventListener('play', () => {
       this.ensureGraph();
@@ -154,6 +168,48 @@ class StudioAudioEngine {
 
   public setCallbacks(cb: EngineCallbacks): void {
     this.callbacks = cb;
+  }
+
+  private getOrCreateParkHost(): HTMLElement | null {
+    if (typeof document === 'undefined' || !document.body) return null;
+    if (!this.parkHost || !this.parkHost.isConnected) {
+      const el = document.createElement('div');
+      el.setAttribute('data-goatex-video-park', '1');
+      el.style.cssText =
+        'position:fixed;left:-9999px;top:-9999px;width:2px;height:2px;opacity:0;pointer-events:none;overflow:hidden;';
+      document.body.appendChild(el);
+      this.parkHost = el;
+    }
+    return this.parkHost;
+  }
+
+  private syncVideoHost(): void {
+    let best: { priority: number; host: HTMLElement } | null = null;
+    for (const entry of this.videoSlots.values()) {
+      if (!entry.host.isConnected) continue;
+      const rect = entry.host.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) continue;
+      if (!best || entry.priority >= best.priority) {
+        best = entry;
+      }
+    }
+    const target = best ? best.host : this.getOrCreateParkHost();
+    if (target && this.audio.parentElement !== target) {
+      target.appendChild(this.audio);
+    }
+  }
+
+  public registerVideoSlot(id: string, priority: number, host: HTMLElement | null): void {
+    if (!host) {
+      this.videoSlots.delete(id);
+    } else {
+      this.videoSlots.set(id, { priority, host });
+    }
+    this.syncVideoHost();
+  }
+
+  public getMediaElement(): HTMLVideoElement {
+    return this.audio;
   }
 
   private ensureGraph(): void {
@@ -492,7 +548,7 @@ class StudioAudioEngine {
   private applyPlaybackRate(): void {
     this.audio.playbackRate = this.playbackRate;
     // Standard + WebKit/Chromium pitch preservation
-    const el = this.audio as HTMLAudioElement & {
+    const el = this.audio as HTMLVideoElement & {
       preservesPitch?: boolean;
       webkitPreservesPitch?: boolean;
     };

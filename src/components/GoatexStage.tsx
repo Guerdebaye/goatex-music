@@ -25,6 +25,7 @@ import { useStudioStore, type StageTab } from '../store/useStudioStore';
 import { clamp, formatTime } from '../utils/time';
 import { ArtworkCover } from './ArtworkCover';
 import { GoatexLogo } from './GoatexLogo';
+import { VideoSurface } from './VideoSurface';
 
 type VizMode = 'hybrid' | 'radial' | 'scope';
 
@@ -77,6 +78,7 @@ const GoatexStageInner: React.FC = () => {
   const [vizMode, setVizMode] = useState<VizMode>('hybrid');
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const canvasWrapRef = useRef<HTMLDivElement | null>(null);
+  const videoWrapRef = useRef<HTMLDivElement | null>(null);
   const activeLyricRef = useRef<HTMLButtonElement | null>(null);
 
   const track = useMemo(
@@ -281,27 +283,62 @@ const GoatexStageInner: React.FC = () => {
 
           {/* Main 2-Column Stage */}
           <div className="relative z-10 flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-12 gap-8 px-6 lg:px-12 pb-8 pt-2 overflow-hidden">
-            {/* Left Column: Monumental Living Artwork + Full Player Controls */}
+            {/* Left Column: Living Video Player OR Monumental Artwork + Full Player Controls */}
             <div className="lg:col-span-6 flex flex-col items-center justify-center gap-6 min-h-0">
-              <AnimatePresence mode="wait">
-                <motion.div
-                  key={track?.id || 'empty'}
-                  initial={{ opacity: 0, scale: 0.92 }}
-                  animate={{ opacity: 1, scale: isPlaying ? 1 : 0.95 }}
-                  exit={{ opacity: 0, scale: 0.92 }}
-                  transition={{ duration: 0.42, ease: [0.22, 1, 0.36, 1] }}
-                  className="w-60 h-60 sm:w-72 sm:h-72 xl:w-80 xl:h-80 rounded-3xl"
+              {track?.isVideo ? (
+                <div
+                  ref={videoWrapRef}
+                  onDoubleClick={() => {
+                    if (document.fullscreenElement) {
+                      void document.exitFullscreen();
+                    } else {
+                      void videoWrapRef.current?.requestFullscreen?.();
+                    }
+                  }}
+                  className="group relative w-full max-w-2xl aspect-video rounded-3xl overflow-hidden border border-white/15 bg-black"
                   style={{
-                    boxShadow: `0 28px 80px rgba(${artworkRgb}, 0.42), 0 12px 32px rgba(0,0,0,0.6)`,
+                    boxShadow: `0 28px 80px rgba(${artworkRgb}, 0.42), 0 12px 32px rgba(0,0,0,0.65)`,
                   }}
                 >
-                  <ArtworkCover
-                    src={track?.coverDataUrl}
-                    label={track?.title || 'GOATEX MUSIC'}
-                    roundedClass="rounded-3xl"
-                  />
-                </motion.div>
-              </AnimatePresence>
+                  <VideoSurface slotId="stage" priority={10} fit="contain" />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (document.fullscreenElement) {
+                        void document.exitFullscreen();
+                      } else {
+                        void videoWrapRef.current?.requestFullscreen?.();
+                      }
+                    }}
+                    title="Plein écran vidéo (Double-clic)"
+                    aria-label="Basculer en plein écran vidéo"
+                    className="cursor-pointer absolute bottom-3 right-3 px-2.5 py-1.5 rounded-xl bg-black/65 hover:bg-black/85 border border-white/20 text-[11px] font-medium text-white opacity-85 group-hover:opacity-100 transition-opacity flex items-center gap-1.5"
+                  >
+                    <Activity className="w-3.5 h-3.5 text-[var(--accent)] hidden" aria-hidden="true" />
+                    <span>Plein écran</span>
+                  </button>
+                </div>
+              ) : (
+                <AnimatePresence mode="wait">
+                  <motion.div
+                    key={track?.id || 'empty'}
+                    initial={{ opacity: 0, scale: 0.92 }}
+                    animate={{ opacity: 1, scale: isPlaying ? 1 : 0.95 }}
+                    exit={{ opacity: 0, scale: 0.92 }}
+                    transition={{ duration: 0.42, ease: [0.22, 1, 0.36, 1] }}
+                    className="w-60 h-60 sm:w-72 sm:h-72 xl:w-80 xl:h-80 rounded-3xl"
+                    style={{
+                      boxShadow: `0 28px 80px rgba(${artworkRgb}, 0.42), 0 12px 32px rgba(0,0,0,0.6)`,
+                    }}
+                  >
+                    <ArtworkCover
+                      src={track?.coverDataUrl}
+                      label={track?.title || 'GOATEX MUSIC'}
+                      roundedClass="rounded-3xl"
+                    />
+                  </motion.div>
+                </AnimatePresence>
+              )}
 
               {/* Title, Artist & Meta */}
               <div className="w-full max-w-md space-y-4">

@@ -1,5 +1,5 @@
 import React from 'react';
-import { Disc3, Play } from 'lucide-react';
+import { Disc3, Film, Play } from 'lucide-react';
 import type { Playlist, Track } from '../types/audio';
 
 const FALLBACK_TONES = [
@@ -34,6 +34,7 @@ interface ArtworkCoverProps {
   roundedClass?: string;
   showPlayOnHover?: boolean;
   isPlaying?: boolean;
+  isVideo?: boolean;
   onPlay?: (e: React.MouseEvent) => void;
   className?: string;
 }
@@ -45,6 +46,7 @@ export const ArtworkCover: React.FC<ArtworkCoverProps> = ({
   roundedClass = 'rounded-xl',
   showPlayOnHover = false,
   isPlaying = false,
+  isVideo = false,
   onPlay,
   className = '',
 }) => {
@@ -74,6 +76,13 @@ export const ArtworkCover: React.FC<ArtworkCoverProps> = ({
             {initial}
           </span>
         </div>
+      )}
+
+      {isVideo && (
+        <span className="pointer-events-none absolute top-1.5 left-1.5 inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-black/70 backdrop-blur-xs text-[9px] font-mono-studio font-semibold text-white border border-white/15">
+          <Film className="w-2.5 h-2.5 text-[var(--accent)]" aria-hidden="true" />
+          <span>VIDÉO</span>
+        </span>
       )}
 
       {showPlayOnHover && onPlay && (

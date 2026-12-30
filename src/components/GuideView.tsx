@@ -2,6 +2,7 @@ import React from 'react';
 import {
   AudioWaveform,
   BookOpen,
+  Download,
   FileAudio,
   FolderOpen,
   Ghost,
@@ -101,6 +102,7 @@ export const GuideView: React.FC = () => {
         'Profite du lecteur plein écran atmosphérique (avec paroles synchronisées .lrc) ou réduis l’app en mini-lecteur flottant.',
       tips: [
         'Clique sur la pochette dans le lecteur du bas pour ouvrir GOATEX Stage plein écran.',
+        'Si le fichier est une vidéo (.mp4, .mkv, .webm, .mov), Stage affiche automatiquement la vidéo avec mode plein écran !',
         desktop
           ? 'Clique sur l’icône Capsule dans la barre du haut pour garder un mini-lecteur au-dessus de tes autres fenêtres.'
           : 'Sur Android, la lecture continue écran verrouillé grâce aux contrôles de notification.',
@@ -110,6 +112,18 @@ export const GuideView: React.FC = () => {
         if (currentTrackId) setStageOpen(true);
         else navigate('library');
       },
+    },
+    {
+      icon: <Download className="w-4 h-4 text-[var(--accent)]" aria-hidden="true" />,
+      title: '5. Télécharger YouTube, TikTok & Facebook',
+      summary:
+        'Colle n’importe quel lien dans l’onglet Télécharger (Windows PC) et choisis Vidéo (MP4 1080p/720p) ou Son seulement (MP3/M4A/WAV/FLAC).',
+      tips: [
+        'Tous les téléchargements utilisent yt-dlp + FFmpeg local et s’ajoutent automatiquement à ta bibliothèque.',
+        'Si un site change ses protections, clique sur « Mettre à jour moteur » dans l’onglet Télécharger.',
+      ],
+      actionLabel: 'Ouvrir Télécharger',
+      onAction: () => navigate('download'),
     },
   ];
 
@@ -188,10 +202,10 @@ export const GuideView: React.FC = () => {
           {[
             {
               step: 'Étape 1',
-              title: 'Ajoute ta musique',
+              title: 'Ajoute ta musique & vidéos',
               desc: desktop
-                ? 'Glisse-dépose n’importe quel fichier ou dossier audio directement dans la fenêtre (MP3, FLAC, WAV, M4A, OGG, OPUS, WMA, AIFF).'
-                : 'Appuie sur Scanner téléphone pour indexer automatiquement tes dossiers audio Android.',
+                ? 'Glisse-dépose n’importe quel fichier audio ou vidéo dans la fenêtre (MP3, MP4, MKV, WEBM, FLAC, WAV, M4A, OGG), ou télécharge depuis YouTube/TikTok.'
+                : 'Appuie sur Scanner téléphone pour indexer automatiquement tes musiques et vidéos Android.',
             },
             {
               step: 'Étape 2',

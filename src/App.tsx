@@ -10,6 +10,7 @@ import {
   LibraryView,
   PlaylistsView,
 } from './components/EntityViews';
+import { DownloadView } from './components/DownloadView';
 import { ExportModal } from './components/ExportModal';
 import { GoatexFox } from './components/GoatexFox';
 import { GoatexSplash } from './components/GoatexSplash';
@@ -227,6 +228,8 @@ export const App: React.FC = () => {
         return <ClipsView />;
       case 'alchemy':
         return <SoundAlchemyRack />;
+      case 'download':
+        return <DownloadView />;
       case 'guide':
         return <GuideView />;
       case 'settings':
@@ -303,10 +306,10 @@ export const App: React.FC = () => {
                 <GoatexFox expr="leaping" className="w-28 h-28" />
                 <FileAudio className="w-10 h-10 text-[var(--accent)]" aria-hidden="true" />
                 <p className="font-display font-bold text-lg text-[var(--text-primary)]">
-                  Dépose ta musique dans GOATEX MUSIC
+                  Dépose ta musique ou vidéo dans GOATEX MUSIC
                 </p>
                 <p className="font-mono-studio text-xs text-[var(--text-secondary)]">
-                  MP3 • FLAC • WAV • OGG • M4A • WMA • AIFF • OPUS • ALAC • APE
+                  MP3 • MP4 • MKV • WEBM • FLAC • WAV • OGG • M4A • WMA • MOV
                 </p>
               </div>
             </motion.div>

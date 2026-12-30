@@ -23,6 +23,7 @@ import {
   onUpdaterStatus,
   rollbackOta,
 } from './updater';
+import { registerDownloaderIpc } from './downloader';
 import type {
   ExportAudioOptions,
   ExportAudioResult,
@@ -49,7 +50,7 @@ protocol.registerSchemesAsPrivileged([
   },
 ]);
 
-const NATIVE_EXTENSIONS = new Set([
+const NATIVE_AUDIO_EXTENSIONS = new Set([
   '.mp3',
   '.wav',
   '.flac',
@@ -58,13 +59,13 @@ const NATIVE_EXTENSIONS = new Set([
   '.m4a',
   '.aac',
   '.opus',
-  '.webm',
-  '.mp4',
   '.m4b',
   '.m4r',
 ]);
 
-const TRANSCODE_EXTENSIONS = new Set([
+const VIDEO_NATIVE_EXTENSIONS = new Set(['.mp4', '.webm', '.mov', '.m4v']);
+
+const AUDIO_TRANSCODE_EXTENSIONS = new Set([
   '.wma',
   '.aiff',
   '.aif',
@@ -81,7 +82,22 @@ const TRANSCODE_EXTENSIONS = new Set([
   '.mp2',
 ]);
 
-const ALL_AUDIO_EXTENSIONS = new Set([...NATIVE_EXTENSIONS, ...TRANSCODE_EXTENSIONS]);
+const VIDEO_TRANSCODE_EXTENSIONS = new Set(['.mkv', '.avi', '.flv', '.wmv', '.ts', '.3gp']);
+
+const ALL_AUDIO_EXTENSIONS = new Set([
+  ...NATIVE_AUDIO_EXTENSIONS,
+  ...AUDIO_TRANSCODE_EXTENSIONS,
+]);
+
+const ALL_VIDEO_EXTENSIONS = new Set([
+  ...VIDEO_NATIVE_EXTENSIONS,
+  ...VIDEO_TRANSCODE_EXTENSIONS,
+]);
+
+const ALL_MEDIA_EXTENSIONS = new Set([
+  ...ALL_AUDIO_EXTENSIONS,
+  ...ALL_VIDEO_EXTENSIONS,
+]);
 
 const MIME_BY_EXT: Record<string, string> = {
   '.mp3': 'audio/mpeg',
@@ -92,10 +108,12 @@ const MIME_BY_EXT: Record<string, string> = {
   '.m4a': 'audio/mp4',
   '.m4b': 'audio/mp4',
   '.m4r': 'audio/mp4',
-  '.mp4': 'audio/mp4',
+  '.mp4': 'video/mp4',
+  '.m4v': 'video/mp4',
+  '.mov': 'video/mp4',
+  '.webm': 'video/webm',
   '.aac': 'audio/aac',
   '.opus': 'audio/opus',
-  '.webm': 'audio/webm',
 };
 
 let mainWindow: BrowserWindow | null = null;
@@ -277,7 +295,11 @@ function savePersistedDataAsync(data: PersistedData): Promise<boolean> {
   return dbWriteQueue;
 }
 
-function probeDurationWithFfmpeg(filePath: string): Promise<number> {
+function probeMediaWithFfmpeg(filePath: string): Promise<{
+  duration: number;
+  hasVideo: boolean;
+  videoCodec: string;
+}> {
   return new Promise((resolve) => {
     try {
       const proc = spawn(getFfmpegPath(), ['-i', filePath], { windowsHide: true });
@@ -287,15 +309,73 @@ function probeDurationWithFfmpeg(filePath: string): Promise<number> {
       });
       proc.on('close', () => {
         const match = stderr.match(/Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)/);
-        if (match) {
-          resolve(Number(match[1]) * 3600 + Number(match[2]) * 60 + Number(match[3]));
-        } else {
-          resolve(0);
+        const duration = match
+          ? Number(match[1]) * 3600 + Number(match[2]) * 60 + Number(match[3])
+          : 0;
+        const vidMatch = stderr.match(/Stream\s+#\d+:\d+(?:\[[^\]]*\])?(?:\([^)]*\))?:\s*Video:\s*([a-zA-Z0-9_]+)/i);
+        const videoCodec = vidMatch ? vidMatch[1].toLowerCase() : '';
+        // Ignore attached image album covers marked as mjpeg/png/webp
+        const isCoverArtStream =
+          vidMatch != null &&
+          /^(mjpeg|png|webp|bmp|gif)$/i.test(videoCodec) &&
+          /attached pic/i.test(stderr);
+        resolve({
+          duration,
+          hasVideo: Boolean(vidMatch && !isCoverArtStream),
+          videoCodec,
+        });
+      });
+      proc.on('error', () => resolve({ duration: 0, hasVideo: false, videoCodec: '' }));
+    } catch {
+      resolve({ duration: 0, hasVideo: false, videoCodec: '' });
+    }
+  });
+}
+
+function extractVideoThumbnail(filePath: string, durationSec: number): Promise<string | undefined> {
+  return new Promise((resolve) => {
+    try {
+      const seekSec =
+        durationSec > 4 ? Math.min(8, Math.max(1.2, durationSec * 0.12)) : Math.max(0, durationSec * 0.25);
+      const proc = spawn(
+        getFfmpegPath(),
+        [
+          '-v',
+          'error',
+          '-ss',
+          seekSec.toFixed(2),
+          '-i',
+          filePath,
+          '-frames:v',
+          '1',
+          '-vf',
+          'scale=360:-2',
+          '-f',
+          'image2',
+          '-vcodec',
+          'mjpeg',
+          'pipe:1',
+        ],
+        { windowsHide: true }
+      );
+      const chunks: Buffer[] = [];
+      let total = 0;
+      proc.stdout.on('data', (c: Buffer) => {
+        if (total < 1_000_000) {
+          chunks.push(c);
+          total += c.byteLength;
         }
       });
-      proc.on('error', () => resolve(0));
+      proc.on('close', (code) => {
+        if (code === 0 && chunks.length > 0) {
+          resolve(compressCoverBuffer(Buffer.concat(chunks)));
+        } else {
+          resolve(undefined);
+        }
+      });
+      proc.on('error', () => resolve(undefined));
     } catch {
-      resolve(0);
+      resolve(undefined);
     }
   });
 }
@@ -307,7 +387,7 @@ async function parseAudioTrack(filePath: string, extra?: Partial<Track>): Promis
     if (!stat.isFile()) return null;
 
     const ext = path.extname(filePath).toLowerCase();
-    if (!ALL_AUDIO_EXTENSIONS.has(ext)) return null;
+    if (!ALL_MEDIA_EXTENSIONS.has(ext)) return null;
 
     const baseName = path.basename(filePath, ext);
     let title = baseName;
@@ -317,7 +397,8 @@ async function parseAudioTrack(filePath: string, extra?: Partial<Track>): Promis
     let bitrate: number | undefined;
     let sampleRate: number | undefined;
     let coverDataUrl: string | undefined;
-    let needsTranscode = TRANSCODE_EXTENSIONS.has(ext);
+    let isVideo = VIDEO_TRANSCODE_EXTENSIONS.has(ext) || ext === '.mov' || ext === '.m4v';
+    let needsTranscode = AUDIO_TRANSCODE_EXTENSIONS.has(ext) || VIDEO_TRANSCODE_EXTENSIONS.has(ext);
 
     try {
       const mm = (await import('music-metadata')) as typeof import('music-metadata') & {
@@ -338,6 +419,9 @@ async function parseAudioTrack(filePath: string, extra?: Partial<Track>): Promis
       if (meta.format.codec && /alac/i.test(meta.format.codec)) {
         needsTranscode = true;
       }
+      if (Array.isArray(meta.format.trackInfo) && meta.format.trackInfo.some((ti) => ti.type === 2)) {
+        isVideo = true;
+      }
 
       const pic = meta.common.picture?.[0];
       if (pic && pic.data && pic.data.byteLength <= 5_000_000) {
@@ -347,8 +431,21 @@ async function parseAudioTrack(filePath: string, extra?: Partial<Track>): Promis
       // Fallback to ffmpeg duration probe
     }
 
-    if (!duration || duration <= 0) {
-      duration = await probeDurationWithFfmpeg(filePath);
+    if (!duration || duration <= 0 || isVideo || ext === '.mp4' || ext === '.webm') {
+      const probed = await probeMediaWithFfmpeg(filePath);
+      if (!duration || duration <= 0) {
+        duration = probed.duration;
+      }
+      if (probed.hasVideo) {
+        isVideo = true;
+        if (probed.videoCodec && !/^(h264|vp8|vp9|av1)$/i.test(probed.videoCodec)) {
+          needsTranscode = true;
+        }
+      }
+    }
+
+    if (isVideo && !coverDataUrl) {
+      coverDataUrl = await extractVideoThumbnail(filePath, duration);
     }
 
     const id = crypto.createHash('sha1').update(filePath.toLowerCase()).digest('hex').slice(0, 16);
@@ -367,6 +464,7 @@ async function parseAudioTrack(filePath: string, extra?: Partial<Track>): Promis
       coverDataUrl,
       addedAt: Date.now(),
       isFavorite: false,
+      isVideo,
       needsTranscode,
       playCount: 0,
       ...extra,
@@ -487,7 +585,7 @@ function collectAudioFilesRecursive(targetPath: string, acc: string[] = []): str
     const stat = fs.statSync(targetPath);
     if (stat.isFile()) {
       const ext = path.extname(targetPath).toLowerCase();
-      if (ALL_AUDIO_EXTENSIONS.has(ext)) acc.push(targetPath);
+      if (ALL_MEDIA_EXTENSIONS.has(ext)) acc.push(targetPath);
       return acc;
     }
     if (stat.isDirectory()) {
@@ -515,6 +613,87 @@ async function importPathsList(inputPaths: string[]): Promise<Track[]> {
     if (track) tracks.push(track);
   }
   return tracks;
+}
+
+function transcodeToCacheMp4(filePath: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    try {
+      const stat = fs.statSync(filePath);
+      const hash = crypto
+        .createHash('sha1')
+        .update(`${filePath}:${stat.mtimeMs}:${stat.size}:mp4`)
+        .digest('hex')
+        .slice(0, 18);
+      const outPath = path.join(getTranscodeCacheDir(), `${hash}.mp4`);
+      if (fs.existsSync(outPath) && fs.statSync(outPath).size > 4000) {
+        resolve(outPath);
+        return;
+      }
+
+      const runArgs = (args: string[]) =>
+        new Promise<{ code: number; stderr: string }>((res) => {
+          const p = spawn(getFfmpegPath(), args, { windowsHide: true });
+          let stderr = '';
+          p.stderr.on('data', (c: Buffer) => {
+            stderr += c.toString('utf-8');
+          });
+          p.on('close', (code) => res({ code: code ?? -1, stderr }));
+          p.on('error', (err) => res({ code: -1, stderr: err.message }));
+        });
+
+      void (async () => {
+        // Fast stream copy first when video codec is already H.264
+        const probe = await probeMediaWithFfmpeg(filePath);
+        if (probe.videoCodec === 'h264') {
+          const remux = await runArgs([
+            '-y',
+            '-i',
+            filePath,
+            '-c:v',
+            'copy',
+            '-c:a',
+            'aac',
+            '-b:a',
+            '192k',
+            '-movflags',
+            '+faststart',
+            outPath,
+          ]);
+          if (remux.code === 0 && fs.existsSync(outPath)) {
+            resolve(outPath);
+            return;
+          }
+        }
+        const trans = await runArgs([
+          '-y',
+          '-i',
+          filePath,
+          '-c:v',
+          'libx264',
+          '-preset',
+          'veryfast',
+          '-crf',
+          '22',
+          '-pix_fmt',
+          'yuv420p',
+          '-c:a',
+          'aac',
+          '-b:a',
+          '192k',
+          '-movflags',
+          '+faststart',
+          outPath,
+        ]);
+        if (trans.code === 0 && fs.existsSync(outPath)) {
+          resolve(outPath);
+        } else {
+          reject(new Error(`Conversion vidéo échouée: ${trans.stderr.slice(-240)}`));
+        }
+      })();
+    } catch (err) {
+      reject(err);
+    }
+  });
 }
 
 function transcodeToCacheWav(filePath: string): Promise<string> {
@@ -1020,12 +1199,20 @@ function registerIpcHandlers(): void {
   ipcMain.handle('import-files', async () => {
     if (!mainWindow) return [];
     const res = await dialog.showOpenDialog(mainWindow, {
-      title: 'Importer des fichiers audio — GOATEX MUSIC',
+      title: 'Importer des fichiers audio & vidéo — GOATEX MUSIC',
       properties: ['openFile', 'multiSelections'],
       filters: [
         {
-          name: 'Tous les formats audio',
+          name: 'Tous les médias (Audio & Vidéo)',
+          extensions: Array.from(ALL_MEDIA_EXTENSIONS).map((e) => e.slice(1)),
+        },
+        {
+          name: 'Audio uniquement',
           extensions: Array.from(ALL_AUDIO_EXTENSIONS).map((e) => e.slice(1)),
+        },
+        {
+          name: 'Vidéo uniquement',
+          extensions: Array.from(ALL_VIDEO_EXTENSIONS).map((e) => e.slice(1)),
         },
         { name: 'Tous les fichiers', extensions: ['*'] },
       ],
@@ -1062,7 +1249,12 @@ function registerIpcHandlers(): void {
   ipcMain.handle('get-playable-url', async (_ev, filePath: string, needsTranscode?: boolean) => {
     let targetPath = filePath;
     if (needsTranscode) {
-      targetPath = await transcodeToCacheWav(filePath);
+      const ext = path.extname(filePath).toLowerCase();
+      if (ALL_VIDEO_EXTENSIONS.has(ext)) {
+        targetPath = await transcodeToCacheMp4(filePath);
+      } else {
+        targetPath = await transcodeToCacheWav(filePath);
+      }
     }
     return `sonicmedia://file?path=${encodeURIComponent(targetPath)}`;
   });
@@ -1120,6 +1312,12 @@ if (process.platform === 'win32') {
 app.whenReady().then(() => {
   registerMediaProtocol();
   registerIpcHandlers();
+  registerDownloaderIpc({
+    getMainWindow: () => mainWindow,
+    getFfmpegPath,
+    parseMediaTrack: parseAudioTrack,
+    compressCoverBuffer,
+  });
   createMainWindow();
 
   try {

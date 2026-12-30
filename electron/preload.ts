@@ -1,5 +1,11 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron';
-import type { ExportAudioOptions, GoatexAPI, InterfaceMode, PersistedData } from '../src/types/audio';
+import type {
+  DownloadMediaOptions,
+  ExportAudioOptions,
+  GoatexAPI,
+  InterfaceMode,
+  PersistedData,
+} from '../src/types/audio';
 
 const api: GoatexAPI = {
   loadData: () => ipcRenderer.invoke('load-data'),
@@ -61,6 +67,29 @@ const api: GoatexAPI = {
       callback(status);
     ipcRenderer.on('update-status', handler);
     return () => ipcRenderer.removeListener('update-status', handler);
+  },
+  getDownloaderStatus: () => ipcRenderer.invoke('downloader-status'),
+  ensureDownloaderEngine: () => ipcRenderer.invoke('downloader-ensure-engine'),
+  updateDownloaderEngine: () => ipcRenderer.invoke('downloader-update-engine'),
+  chooseDownloadDir: () => ipcRenderer.invoke('downloader-choose-dir'),
+  inspectMediaUrl: (url: string) => ipcRenderer.invoke('downloader-inspect', url),
+  startMediaDownload: (options: DownloadMediaOptions) => ipcRenderer.invoke('downloader-start', options),
+  cancelMediaDownload: (jobId: string) => ipcRenderer.invoke('downloader-cancel', jobId),
+  onDownloadProgress: (callback) => {
+    const handler = (
+      _ev: Electron.IpcRendererEvent,
+      ev: import('../src/types/audio').DownloadProgressEvent
+    ) => callback(ev);
+    ipcRenderer.on('download-progress', handler);
+    return () => ipcRenderer.removeListener('download-progress', handler);
+  },
+  onDownloaderStatus: (callback) => {
+    const handler = (
+      _ev: Electron.IpcRendererEvent,
+      st: import('../src/types/audio').DownloaderStatus
+    ) => callback(st);
+    ipcRenderer.on('downloader-status-event', handler);
+    return () => ipcRenderer.removeListener('downloader-status-event', handler);
   },
 };
 

@@ -3,6 +3,7 @@ import { motion } from 'framer-motion';
 import {
   AudioWaveform,
   BookOpen,
+  Download,
   FileAudio,
   FolderOpen,
   Ghost,
@@ -83,6 +84,11 @@ export const Sidebar: React.FC = () => {
         label: 'Alchimie Sonore',
         badge: workingMode.id !== 'studio-flat' ? 'ON' : undefined,
         icon: <Sliders className="w-4 h-4" aria-hidden="true" />,
+      },
+      {
+        id: 'download',
+        label: 'Télécharger',
+        icon: <Download className="w-4 h-4 text-[var(--cyan)]" aria-hidden="true" />,
       },
     ];
 

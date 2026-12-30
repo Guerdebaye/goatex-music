@@ -1,10 +1,14 @@
 import { extractWaveformInBrowser, renderAudioCutToWavBase64 } from '../audio/wavEncoder';
 import type {
+  DownloadMediaOptions,
+  DownloadProgressEvent,
+  DownloaderStatus,
   ExportAudioOptions,
   ExportAudioResult,
   GoatexAPI,
   InterfaceMode,
   LyricsData,
+  MediaInspectResult,
   PersistedData,
   Track,
   UpdateStatus,
@@ -71,8 +75,8 @@ let activeMediaHandlers: {
 
 export const DEFAULT_UPDATE_STATUS: UpdateStatus = {
   state: 'idle',
-  currentAppVersion: '3.0.0',
-  currentBundleVersion: 'v3.0.0 (intégré)',
+  currentAppVersion: '3.1.0',
+  currentBundleVersion: 'v3.1.0 (intégré)',
   otaActive: false,
 };
 
@@ -320,6 +324,37 @@ const androidApi: GoatexAPI = {
       updateStatusListeners.delete(callback);
     };
   },
+  getDownloaderStatus: async (): Promise<DownloaderStatus> => ({
+    supported: false,
+    engineReady: false,
+    defaultDownloadDir: 'Download',
+    detail: 'Disponible sur GOATEX MUSIC Windows PC.',
+  }),
+  ensureDownloaderEngine: async (): Promise<DownloaderStatus> => ({
+    supported: false,
+    engineReady: false,
+    defaultDownloadDir: 'Download',
+  }),
+  updateDownloaderEngine: async (): Promise<DownloaderStatus> => ({
+    supported: false,
+    engineReady: false,
+    defaultDownloadDir: 'Download',
+  }),
+  chooseDownloadDir: async () => null,
+  inspectMediaUrl: async (url: string): Promise<MediaInspectResult> => ({
+    success: false,
+    url,
+    error: 'Téléchargeur yt-dlp disponible uniquement sur GOATEX MUSIC Windows PC.',
+  }),
+  startMediaDownload: async (opts: DownloadMediaOptions): Promise<DownloadProgressEvent> => ({
+    jobId: opts.jobId,
+    status: 'error',
+    percent: 0,
+    error: 'Disponible uniquement sur Windows PC.',
+  }),
+  cancelMediaDownload: async () => false,
+  onDownloadProgress: () => () => {},
+  onDownloaderStatus: () => () => {},
 };
 
 const fallbackWebApi: GoatexAPI = {
@@ -364,6 +399,36 @@ const fallbackWebApi: GoatexAPI = {
   applyUpdate: async () => {},
   rollbackOta: async () => {},
   onUpdateStatus: () => () => {},
+  getDownloaderStatus: async () => ({
+    supported: false,
+    engineReady: false,
+    defaultDownloadDir: '',
+  }),
+  ensureDownloaderEngine: async () => ({
+    supported: false,
+    engineReady: false,
+    defaultDownloadDir: '',
+  }),
+  updateDownloaderEngine: async () => ({
+    supported: false,
+    engineReady: false,
+    defaultDownloadDir: '',
+  }),
+  chooseDownloadDir: async () => null,
+  inspectMediaUrl: async (url: string) => ({
+    success: false,
+    url,
+    error: 'Disponible sur GOATEX MUSIC Windows PC.',
+  }),
+  startMediaDownload: async (opts: DownloadMediaOptions) => ({
+    jobId: opts.jobId,
+    status: 'error',
+    percent: 0,
+    error: 'Disponible sur GOATEX MUSIC Windows PC.',
+  }),
+  cancelMediaDownload: async () => false,
+  onDownloadProgress: () => () => {},
+  onDownloaderStatus: () => () => {},
 };
 
 export function getPlatform(): GoatexAPI {

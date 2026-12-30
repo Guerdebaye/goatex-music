@@ -234,6 +234,7 @@ export const HomeView: React.FC = () => {
             <ArtworkCover
               src={featuredTrack.coverDataUrl}
               label={featuredTrack.title}
+              isVideo={featuredTrack.isVideo}
               roundedClass="rounded-2xl shadow-2xl"
               showPlayOnHover
               isPlaying={isPlaying && currentTrackId === featuredTrack.id}

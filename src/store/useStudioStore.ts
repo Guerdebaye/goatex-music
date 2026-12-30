@@ -138,6 +138,7 @@ interface StudioState {
   importFiles: () => Promise<void>;
   importFolder: () => Promise<void>;
   importPaths: (paths: string[]) => Promise<void>;
+  addTracks: (tracks: Track[]) => void;
   removeTrack: (trackId: string) => void;
 
   // Playback
@@ -632,6 +633,11 @@ export const useStudioStore = create<StudioState>((set, get) => ({
 
   importPaths: async (paths) => {
     const imported = await getPlatform().importPaths(paths);
+    if (!imported.length) return;
+    mergeImportedTracks(imported, get, set);
+  },
+
+  addTracks: (imported) => {
     if (!imported.length) return;
     mergeImportedTracks(imported, get, set);
   },

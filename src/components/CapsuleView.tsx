@@ -16,6 +16,7 @@ import { useStudioStore } from '../store/useStudioStore';
 import { formatTime } from '../utils/time';
 import { ArtworkCover } from './ArtworkCover';
 import { GoatexLogo } from './GoatexLogo';
+import { VideoSurface } from './VideoSurface';
 
 export const CapsuleView: React.FC = () => {
   const tracks = useStudioStore((s) => s.tracks);
@@ -93,12 +94,18 @@ export const CapsuleView: React.FC = () => {
       <div className="flex items-center justify-between gap-2.5">
         <div className="flex items-center gap-2.5 min-w-0 flex-1">
           {track ? (
-            <ArtworkCover
-              src={track.coverDataUrl}
-              label={track.title}
-              sizeClass="w-9 h-9"
-              roundedClass="rounded-xl"
-            />
+            track.isVideo ? (
+              <div className="w-14 h-9 rounded-xl overflow-hidden shrink-0 border border-[var(--border-subtle)] bg-black">
+                <VideoSurface slotId="capsule" priority={5} fit="cover" />
+              </div>
+            ) : (
+              <ArtworkCover
+                src={track.coverDataUrl}
+                label={track.title}
+                sizeClass="w-9 h-9"
+                roundedClass="rounded-xl"
+              />
+            )
           ) : (
             <GoatexLogo variant="capsule" />
           )}

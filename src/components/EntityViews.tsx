@@ -115,6 +115,11 @@ const TrackRow: React.FC<{
           >
             {track.title}
           </span>
+          {track.isVideo && (
+            <span className="shrink-0 px-1.5 py-0.5 rounded-md bg-[var(--accent-soft)] text-[var(--accent)] font-mono-studio text-[9px] font-semibold">
+              VIDÉO
+            </span>
+          )}
           {track.isExportedClip && (
             <span className="shrink-0 px-1.5 py-0.5 rounded-md bg-[var(--amber-soft)] text-[var(--amber)] font-mono-studio text-[9px] font-semibold">
               CLIP

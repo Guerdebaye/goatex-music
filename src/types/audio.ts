@@ -137,6 +137,7 @@ export interface ExportAudioOptions {
   sourcePath: string;
   outputDir: string;
   fileName: string;
+  artist?: string;
   format: 'mp3' | 'wav' | 'flac' | 'ogg' | 'm4a' | 'mp4';
   start: number;
   end: number;
@@ -233,6 +234,7 @@ export interface DownloadMediaOptions {
   audioFormat: DownloadAudioFormat;
   outputDir?: string;
   title?: string;
+  artist?: string;
   thumbnailDataUrl?: string;
   badge?: string;
   trimEnabled?: boolean;

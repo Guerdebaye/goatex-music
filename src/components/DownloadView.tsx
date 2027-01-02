@@ -17,6 +17,7 @@ import {
   Search,
   Sparkles,
   Trash2,
+  User,
   X,
 } from 'lucide-react';
 import { getPlatform, isAndroidApp } from '../platform/bridge';
@@ -24,6 +25,7 @@ import { useStudioStore } from '../store/useStudioStore';
 import type { DownloadAudioFormat } from '../types/audio';
 import { clamp, formatFileSize, formatTime, parseTimecode } from '../utils/time';
 import { ArtworkCover } from './ArtworkCover';
+import { DualRangeSlider } from './DualRangeSlider';
 import { GoatexFox } from './GoatexFox';
 
 type HistoryFilter = 'all' | 'active' | 'video' | 'audio';
@@ -49,6 +51,7 @@ export const DownloadView: React.FC = () => {
   const inspecting = useStudioStore((s) => s.downloadInspecting);
   const inspectResult = useStudioStore((s) => s.downloadInspectResult);
   const customTitle = useStudioStore((s) => s.downloadCustomTitle);
+  const customArtist = useStudioStore((s) => s.downloadCustomArtist);
   const trimEnabled = useStudioStore((s) => s.downloadTrimEnabled);
   const trimStartSec = useStudioStore((s) => s.downloadTrimStartSec);
   const trimEndSec = useStudioStore((s) => s.downloadTrimEndSec);
@@ -62,6 +65,8 @@ export const DownloadView: React.FC = () => {
   const setUrlInput = useStudioStore((s) => s.setDownloadUrlInput);
   const setCustomTitle = useStudioStore((s) => s.setDownloadCustomTitle);
   const resetCustomTitle = useStudioStore((s) => s.resetDownloadCustomTitle);
+  const setCustomArtist = useStudioStore((s) => s.setDownloadCustomArtist);
+  const resetCustomArtist = useStudioStore((s) => s.resetDownloadCustomArtist);
   const setTrimEnabled = useStudioStore((s) => s.setDownloadTrimEnabled);
   const setTrimRange = useStudioStore((s) => s.setDownloadTrimRange);
   const setMode = useStudioStore((s) => s.setDownloadMode);
@@ -386,35 +391,67 @@ export const DownloadView: React.FC = () => {
           {/* Format / Rename / Cut Selector & Download Trigger */}
           <div className="md:col-span-7 flex flex-col justify-between gap-4">
             <div className="space-y-4">
-              {/* Custom Filename Input or Keep Original Name */}
-              <div>
-                <div className="flex items-center justify-between gap-2 mb-1.5">
-                  <label
-                    htmlFor="dl-custom-title"
-                    className="inline-flex items-center gap-1.5 text-[11px] font-mono-studio uppercase tracking-wider text-[var(--text-muted)]"
-                  >
-                    <Pencil className="w-3 h-3" aria-hidden="true" />
-                    <span>Nom du fichier</span>
-                  </label>
-                  {customTitle.trim() !== (inspectResult.title || '').trim() && (
-                    <button
-                      type="button"
-                      onClick={resetCustomTitle}
-                      className="cursor-pointer inline-flex items-center gap-1 text-[11px] text-[var(--accent)] hover:underline"
+              {/* Custom Filename & Author Inputs */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <div className="flex items-center justify-between gap-2 mb-1.5">
+                    <label
+                      htmlFor="dl-custom-title"
+                      className="inline-flex items-center gap-1.5 text-[11px] font-mono-studio uppercase tracking-wider text-[var(--text-muted)]"
                     >
-                      <RotateCcw className="w-3 h-3" aria-hidden="true" />
-                      <span>Garder le nom d’origine</span>
-                    </button>
-                  )}
+                      <Pencil className="w-3 h-3" aria-hidden="true" />
+                      <span>Nom du fichier</span>
+                    </label>
+                    {customTitle.trim() !== (inspectResult.title || '').trim() && (
+                      <button
+                        type="button"
+                        onClick={resetCustomTitle}
+                        className="cursor-pointer inline-flex items-center gap-1 text-[11px] text-[var(--accent)] hover:underline"
+                      >
+                        <RotateCcw className="w-3 h-3" aria-hidden="true" />
+                        <span>Origine</span>
+                      </button>
+                    )}
+                  </div>
+                  <input
+                    id="dl-custom-title"
+                    type="text"
+                    value={customTitle}
+                    onChange={(e) => setCustomTitle(e.target.value)}
+                    placeholder={inspectResult.title || 'Nom du fichier'}
+                    className="w-full px-3.5 py-2.5 rounded-2xl text-xs sm:text-sm bg-[var(--bg-well)] border border-[var(--border-subtle)] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
+                  />
                 </div>
-                <input
-                  id="dl-custom-title"
-                  type="text"
-                  value={customTitle}
-                  onChange={(e) => setCustomTitle(e.target.value)}
-                  placeholder={inspectResult.title || 'Nom du fichier'}
-                  className="w-full px-3.5 py-2.5 rounded-2xl text-xs sm:text-sm bg-[var(--bg-well)] border border-[var(--border-subtle)] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
-                />
+
+                <div>
+                  <div className="flex items-center justify-between gap-2 mb-1.5">
+                    <label
+                      htmlFor="dl-custom-artist"
+                      className="inline-flex items-center gap-1.5 text-[11px] font-mono-studio uppercase tracking-wider text-[var(--text-muted)]"
+                    >
+                      <User className="w-3 h-3" aria-hidden="true" />
+                      <span>Nom de l’auteur</span>
+                    </label>
+                    {customArtist.trim() !== (inspectResult.uploader || '').trim() && (
+                      <button
+                        type="button"
+                        onClick={resetCustomArtist}
+                        className="cursor-pointer inline-flex items-center gap-1 text-[11px] text-[var(--accent)] hover:underline"
+                      >
+                        <RotateCcw className="w-3 h-3" aria-hidden="true" />
+                        <span>Origine</span>
+                      </button>
+                    )}
+                  </div>
+                  <input
+                    id="dl-custom-artist"
+                    type="text"
+                    value={customArtist}
+                    onChange={(e) => setCustomArtist(e.target.value)}
+                    placeholder={inspectResult.uploader || 'Nom de l’auteur'}
+                    className="w-full px-3.5 py-2.5 rounded-2xl text-xs sm:text-sm bg-[var(--bg-well)] border border-[var(--border-subtle)] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
+                  />
+                </div>
               </div>
 
               {/* Video vs Audio Only Toggle */}
@@ -596,35 +633,16 @@ export const DownloadView: React.FC = () => {
                     </div>
 
                     {totalInspectDuration > 2 && (
-                      <div className="space-y-1.5">
-                        <input
-                          type="range"
-                          min={0}
-                          max={Math.max(1, Math.floor(totalInspectDuration - 1))}
-                          step={1}
-                          value={Math.floor(trimStartSec)}
-                          onChange={(e) => {
-                            const nextS = Number(e.target.value);
-                            const nextE = Math.max(nextS + 1, trimEndSec);
-                            setTrimRange(nextS, nextE);
-                          }}
-                          aria-label="Début du passage"
-                          className="w-full accent-[var(--accent)]"
-                        />
-                        <input
-                          type="range"
-                          min={Math.min(Math.floor(totalInspectDuration), Math.floor(trimStartSec + 1))}
-                          max={Math.max(1, Math.floor(totalInspectDuration))}
-                          step={1}
-                          value={Math.floor(trimEndSec)}
-                          onChange={(e) => {
-                            const nextE = Number(e.target.value);
-                            setTrimRange(trimStartSec, nextE);
-                          }}
-                          aria-label="Fin du passage"
-                          className="w-full accent-[var(--accent)]"
-                        />
-                      </div>
+                      <DualRangeSlider
+                        min={0}
+                        max={Math.max(1, Math.floor(totalInspectDuration))}
+                        start={trimStartSec}
+                        end={trimEndSec}
+                        step={1}
+                        minGap={1}
+                        onChange={(nextS, nextE) => setTrimRange(nextS, nextE)}
+                        formatLabel={(v) => formatTime(v)}
+                      />
                     )}
 
                     <div className="flex items-center justify-between text-[11px] font-mono-studio text-[var(--text-secondary)]">
@@ -794,9 +812,16 @@ export const DownloadView: React.FC = () => {
 
                   <div className="flex-1 min-w-0 space-y-1.5">
                     <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs font-semibold text-[var(--text-primary)] truncate">
-                        {job.title}
-                      </span>
+                      <div className="min-w-0">
+                        <div className="text-xs font-semibold text-[var(--text-primary)] truncate">
+                          {job.title}
+                        </div>
+                        {job.uploader && (
+                          <div className="text-[11px] text-[var(--text-secondary)] truncate">
+                            {job.uploader}
+                          </div>
+                        )}
+                      </div>
                       <div className="flex items-center gap-1.5 shrink-0">
                         {job.extractor && (
                           <span className="hidden sm:inline px-2 py-0.5 rounded-md bg-[var(--bg-well)] font-mono-studio text-[10px] text-[var(--text-muted)]">

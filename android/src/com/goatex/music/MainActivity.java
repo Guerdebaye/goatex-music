@@ -90,7 +90,7 @@ import java.util.zip.ZipInputStream;
 public class MainActivity extends Activity {
 
     private static final String APP_HOST = "goatex.local";
-    private static final String APP_VERSION = "3.3.0";
+    private static final String APP_VERSION = "3.3.1";
     private static final String OTA_MANIFEST_URL =
             "https://github.com/Guerdebaye/goatex-music/releases/download/ota-latest/ota-manifest.json";
     private static final int REQ_AUDIO_PERM = 2001;
@@ -1256,6 +1256,7 @@ public class MainActivity extends Activity {
                 String videoQuality = "1080";
                 String audioFormat = "m4a";
                 String titleHint = "";
+                String artistHint = "";
                 try {
                     JSONObject opts = new JSONObject(optionsJson);
                     jobId = opts.optString("jobId", jobId);
@@ -1264,11 +1265,13 @@ public class MainActivity extends Activity {
                     videoQuality = opts.optString("videoQuality", "1080");
                     audioFormat = opts.optString("audioFormat", "m4a");
                     titleHint = opts.optString("title", "");
+                    artistHint = opts.optString("artist", "").trim();
                 } catch (Exception ignored) {
                 }
 
                 final String finalJobId = jobId;
                 final String finalTitle = titleHint.isEmpty() ? "Téléchargement GOATEX" : titleHint;
+                final String finalArtistHint = artistHint;
                 final boolean isVideoMode = "video".equalsIgnoreCase(mode);
 
                 emitDownloadServiceProgress(finalJobId, finalTitle, 2, "Connexion au média…");
@@ -1318,8 +1321,11 @@ public class MainActivity extends Activity {
                     JSONObject track = inspectUriToTrackJson(savedUri, false);
                     if (track != null) {
                         track.put("title", mediaTitle);
-                        if (outcome.uploader != null && !outcome.uploader.isEmpty()) {
-                            track.put("artist", outcome.uploader);
+                        String chosenArtist = !finalArtistHint.isEmpty()
+                                ? finalArtistHint
+                                : (outcome.uploader != null ? outcome.uploader : "");
+                        if (!chosenArtist.isEmpty()) {
+                            track.put("artist", chosenArtist);
                         }
                         track.put(
                                 "album",

@@ -5,6 +5,7 @@ import { getPlatform, isAndroidApp } from '../platform/bridge';
 import { useStudioStore } from '../store/useStudioStore';
 import type { ExportAudioOptions, Track } from '../types/audio';
 import { clamp, formatDurationShort, formatFileSize, formatTime, parseTimecode } from '../utils/time';
+import { DualRangeSlider } from './DualRangeSlider';
 
 export const ExportModal: React.FC = () => {
   const open = useStudioStore((s) => s.exportModalOpen);
@@ -28,6 +29,7 @@ export const ExportModal: React.FC = () => {
 
   const android = isAndroidApp();
   const [fileName, setFileName] = useState('');
+  const [artistName, setArtistName] = useState('');
   const [cutStart, setCutStart] = useState(0);
   const [cutEnd, setCutEnd] = useState(30);
   const [cutStartText, setCutStartText] = useState('0:00');
@@ -57,6 +59,7 @@ export const ExportModal: React.FC = () => {
     setFileName(
       `${track.title} [${formatTime(initialStart).replace(':', '-')} a ${formatTime(initialEnd).replace(':', '-')}]`
     );
+    setArtistName(track.artist || '');
     setFormat(track.isVideo ? 'mp4' : android ? 'wav' : 'mp3');
     setBakeSpeed(Math.abs(speed - 1.0) > 0.01);
     setExporting(false);
@@ -113,6 +116,7 @@ export const ExportModal: React.FC = () => {
       sourcePath: track.filePath,
       outputDir: clipsExportDir,
       fileName: fileName.trim() || `${track.title}-extrait`,
+      artist: artistName.trim() || track.artist || undefined,
       format,
       start: cutStart,
       end: cutEnd,
@@ -219,6 +223,19 @@ export const ExportModal: React.FC = () => {
                   </button>
                 </div>
 
+                {track.duration > 1 && (
+                  <DualRangeSlider
+                    min={0}
+                    max={Math.max(1, Number(track.duration.toFixed(1)))}
+                    start={cutStart}
+                    end={cutEnd}
+                    step={0.5}
+                    minGap={0.5}
+                    onChange={(nextS, nextE) => updateCutRange(nextS, nextE)}
+                    formatLabel={(v) => formatTime(v)}
+                  />
+                )}
+
                 <div className="grid grid-cols-2 gap-2.5">
                   <div>
                     <label htmlFor="clip-cut-start" className="block text-[10px] font-mono-studio uppercase text-[var(--text-muted)] mb-1">
@@ -261,17 +278,32 @@ export const ExportModal: React.FC = () => {
                 </div>
               </div>
 
-              <div className="space-y-1.5">
-                <label htmlFor="clip-filename" className="block text-xs font-medium text-[var(--text-secondary)]">
-                  Nom du fichier coupé
-                </label>
-                <input
-                  id="clip-filename"
-                  type="text"
-                  value={fileName}
-                  onChange={(e) => setFileName(e.target.value)}
-                  className="w-full px-3.5 py-2 text-xs rounded-xl bg-[var(--bg-well)] border border-[var(--border-subtle)] text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
-                />
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="space-y-1.5">
+                  <label htmlFor="clip-filename" className="block text-xs font-medium text-[var(--text-secondary)]">
+                    Nom du fichier coupé
+                  </label>
+                  <input
+                    id="clip-filename"
+                    type="text"
+                    value={fileName}
+                    onChange={(e) => setFileName(e.target.value)}
+                    className="w-full px-3.5 py-2 text-xs rounded-xl bg-[var(--bg-well)] border border-[var(--border-subtle)] text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <label htmlFor="clip-artist" className="block text-xs font-medium text-[var(--text-secondary)]">
+                    Nom de l’auteur
+                  </label>
+                  <input
+                    id="clip-artist"
+                    type="text"
+                    value={artistName}
+                    onChange={(e) => setArtistName(e.target.value)}
+                    placeholder={track.artist || 'Nom de l’auteur'}
+                    className="w-full px-3.5 py-2 text-xs rounded-xl bg-[var(--bg-well)] border border-[var(--border-subtle)] text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+                  />
+                </div>
               </div>
 
               <div className="space-y-1.5">

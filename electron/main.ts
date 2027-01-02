@@ -979,6 +979,11 @@ async function exportAudioClip(options: ExportAudioOptions): Promise<ExportAudio
       }
     }
 
+    args.push('-metadata', `title=${safeName}`);
+    const cleanArtist = options.artist?.trim();
+    if (cleanArtist) {
+      args.push('-metadata', `artist=${cleanArtist}`);
+    }
     args.push(outputPath);
 
     await new Promise<void>((resolve, reject) => {
@@ -1007,6 +1012,7 @@ async function exportAudioClip(options: ExportAudioOptions): Promise<ExportAudio
 
     const newTrack = await parseAudioTrack(outputPath, {
       title: safeName,
+      ...(cleanArtist ? { artist: cleanArtist } : {}),
       album: 'Clips Exportés — GOATEX MUSIC',
       isExportedClip: true,
     });

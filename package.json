@@ -1,7 +1,7 @@
 {
   "name": "goatex-music",
   "productName": "GOATEX MUSIC",
-  "version": "3.3.0",
+  "version": "3.3.1",
   "description": "GOATEX MUSIC — Expérience musicale premium 100 % hors ligne. Designed & Developed by Hyacinthe Guerdebaye Mouledjim.",
   "main": "dist-electron/main.js",
   "author": "Hyacinthe Guerdebaye Mouledjim",

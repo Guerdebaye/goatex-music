@@ -773,8 +773,10 @@ async function finalizeDownloadedFile(
   finalPath: string
 ): Promise<DownloadProgressEvent> {
   const chosenTitle = opts.title?.trim();
+  const chosenArtist = opts.artist?.trim();
   const track = await deps.parseMediaTrack(finalPath, {
     ...(chosenTitle ? { title: chosenTitle } : {}),
+    ...(chosenArtist ? { artist: chosenArtist } : {}),
     album:
       opts.mode === 'video'
         ? 'Vidéos Téléchargées — GOATEX'
@@ -950,13 +952,14 @@ async function tryFastHttpDownload(
     } else {
       ffArgs.push('-c:v', 'copy', '-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart');
     }
-    ffArgs.push('-metadata', `title=${safeTitle}`, '-metadata', `artist=${streams.uploader}`, finalPath);
+    const safeArtist = opts.artist?.trim() || streams.uploader || 'GOATEX';
+    ffArgs.push('-metadata', `title=${safeTitle}`, '-metadata', `artist=${safeArtist}`, finalPath);
 
     let ff = await runProcess(ffmpeg, ffArgs, 120000);
     if (ff.code !== 0 && opts.mode === 'video' && !trim.active) {
       ff = await runProcess(
         ffmpeg,
-        ['-y', '-i', rawTmp, '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '22', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart', finalPath],
+        ['-y', '-i', rawTmp, '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '22', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart', '-metadata', `title=${safeTitle}`, '-metadata', `artist=${safeArtist}`, finalPath],
         120000
       );
     }

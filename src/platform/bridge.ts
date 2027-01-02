@@ -95,8 +95,8 @@ let activeMediaHandlers: {
 
 export const DEFAULT_UPDATE_STATUS: UpdateStatus = {
   state: 'idle',
-  currentAppVersion: '3.3.0',
-  currentBundleVersion: 'v3.3.0 (intégré)',
+  currentAppVersion: '3.3.1',
+  currentBundleVersion: 'v3.3.1 (intégré)',
   otaActive: false,
 };
 
@@ -258,8 +258,16 @@ const androidApi: GoatexAPI = {
     return { synced: false, source: 'none', lines: [] };
   },
   exportAudioClip: async (options: ExportAudioOptions): Promise<ExportAudioResult> => {
+    const customArtist = options.artist?.trim();
+    const attachArtist = (res: ExportAudioResult): ExportAudioResult => {
+      if (res.success && res.track && customArtist) {
+        return { ...res, track: { ...res.track, artist: customArtist } };
+      }
+      return res;
+    };
+
     if (options.format === 'mp4' && window.GoatexAndroid?.exportVideoClipNative) {
-      return callAndroidAsync<ExportAudioResult>(
+      const vidRes = await callAndroidAsync<ExportAudioResult>(
         (cbId) =>
           window.GoatexAndroid?.exportVideoClipNative?.(
             options.sourcePath,
@@ -271,6 +279,7 @@ const androidApi: GoatexAPI = {
           ),
         { success: false, error: 'Découpage vidéo interrompu.' }
       );
+      return attachArtist(vidRes);
     }
     if (window.GoatexAndroid?.exportAudioClipNative) {
       const nativeRes = await callAndroidAsync<ExportAudioResult>(
@@ -289,7 +298,7 @@ const androidApi: GoatexAPI = {
           ),
         { success: false, error: 'Export natif interrompu.' }
       );
-      return nativeRes;
+      return attachArtist(nativeRes);
     }
     try {
       const sourceUrl = `https://goatex.local/audio?uri=${encodeURIComponent(options.sourcePath)}`;
@@ -314,7 +323,7 @@ const androidApi: GoatexAPI = {
       exportProgressListeners.forEach((fn) => fn(100));
       if (!raw) return { success: false, error: 'Écriture sur le stockage Android échouée.' };
       const parsed = JSON.parse(raw) as ExportAudioResult;
-      return parsed;
+      return attachArtist(parsed);
     } catch (err) {
       return {
         success: false,

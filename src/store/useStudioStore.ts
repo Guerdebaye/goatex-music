@@ -121,6 +121,7 @@ interface StudioState {
   downloadInspecting: boolean;
   downloadInspectResult: MediaInspectResult | null;
   downloadCustomTitle: string;
+  downloadCustomArtist: string;
   downloadTrimEnabled: boolean;
   downloadTrimStartSec: number;
   downloadTrimEndSec: number;
@@ -163,6 +164,7 @@ interface StudioState {
   importPaths: (paths: string[]) => Promise<void>;
   addTracks: (tracks: Track[]) => void;
   removeTrack: (trackId: string) => void;
+  updateTrackMeta: (trackId: string, partial: { title?: string; artist?: string }) => void;
 
   // Playback
   playTrack: (trackId: string, customQueue?: PlaybackQueueItem[], startAt?: number) => Promise<void>;
@@ -237,6 +239,8 @@ interface StudioState {
   setDownloadUrlInput: (url: string) => void;
   setDownloadCustomTitle: (title: string) => void;
   resetDownloadCustomTitle: () => void;
+  setDownloadCustomArtist: (artist: string) => void;
+  resetDownloadCustomArtist: () => void;
   setDownloadTrimEnabled: (enabled: boolean) => void;
   setDownloadTrimRange: (startSec: number, endSec: number) => void;
   setDownloadMode: (mode: DownloadMode) => void;
@@ -410,6 +414,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   downloadInspecting: false,
   downloadInspectResult: null,
   downloadCustomTitle: '',
+  downloadCustomArtist: '',
   downloadTrimEnabled: false,
   downloadTrimStartSec: 0,
   downloadTrimEndSec: 30,
@@ -797,6 +802,51 @@ export const useStudioStore = create<StudioState>((set, get) => ({
         });
       }
     }
+  },
+
+  updateTrackMeta: (trackId, partial) => {
+    const cleanTitle = partial.title?.trim();
+    const cleanArtist = partial.artist?.trim();
+    if (!cleanTitle && !cleanArtist) return;
+
+    set((s) => ({
+      tracks: s.tracks.map((t) =>
+        t.id === trackId
+          ? {
+              ...t,
+              ...(cleanTitle ? { title: cleanTitle } : {}),
+              ...(cleanArtist ? { artist: cleanArtist } : {}),
+            }
+          : t
+      ),
+      downloadHistory: s.downloadHistory.map((d) =>
+        d.trackId === trackId
+          ? {
+              ...d,
+              ...(cleanTitle ? { title: cleanTitle } : {}),
+              ...(cleanArtist ? { uploader: cleanArtist } : {}),
+            }
+          : d
+      ),
+    }));
+
+    const st = get();
+    if (st.currentTrackId === trackId) {
+      const updated = st.tracks.find((t) => t.id === trackId) || null;
+      updateMediaSessionMetadata(updated, st.isPlaying, {
+        onPlay: () => void audioEngine.play(),
+        onPause: () => audioEngine.pause(),
+        onPrev: () => void st.prevTrack(),
+        onNext: () => void st.nextTrack(),
+        onSeek: (t) => st.seek(t),
+      });
+    }
+    st.persist();
+    st.addToast({
+      title: 'Informations modifiées',
+      detail: cleanArtist ? `${cleanTitle || ''} • ${cleanArtist}`.replace(/^ • /, '') : cleanTitle,
+      tone: 'success',
+    });
   },
 
   playTrack: async (trackId, customQueue, startAt = 0, explicitQueueIndex?: number) => {
@@ -1459,6 +1509,11 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     set((s) => ({
       downloadCustomTitle: s.downloadInspectResult?.title || '',
     })),
+  setDownloadCustomArtist: (artist) => set({ downloadCustomArtist: artist }),
+  resetDownloadCustomArtist: () =>
+    set((s) => ({
+      downloadCustomArtist: s.downloadInspectResult?.uploader || '',
+    })),
   setDownloadTrimEnabled: (enabled) => set({ downloadTrimEnabled: enabled }),
   setDownloadTrimRange: (startSec, endSec) =>
     set((s) => {
@@ -1494,6 +1549,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       downloadInspecting: true,
       downloadInspectResult: null,
       downloadCustomTitle: '',
+      downloadCustomArtist: '',
       downloadTrimEnabled: false,
       downloadTrimStartSec: 0,
       downloadTrimEndSec: 30,
@@ -1511,6 +1567,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       downloadInspectResult: res,
       downloadVideoQuality: nextQuality,
       downloadCustomTitle: res.success ? res.title || '' : '',
+      downloadCustomArtist: res.success ? res.uploader || '' : '',
       downloadTrimEnabled: false,
       downloadTrimStartSec: 0,
       downloadTrimEndSec: maxSec,
@@ -1524,6 +1581,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
 
     const jobId = `dl_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
     const customTitle = s.downloadCustomTitle.trim() || inspect.title || 'Téléchargement GOATEX';
+    const customArtist = s.downloadCustomArtist.trim() || inspect.uploader || 'GOATEX';
     const maxDur =
       inspect.duration && inspect.duration > 0 ? inspect.duration : Number.POSITIVE_INFINITY;
     const trimStart = Math.max(
@@ -1548,7 +1606,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       jobId,
       url: inspect.url,
       title: customTitle,
-      uploader: inspect.uploader,
+      uploader: customArtist,
       extractor: inspect.extractor,
       mode: s.downloadMode,
       badge,
@@ -1576,6 +1634,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       audioFormat: s.downloadAudioFormat,
       outputDir: s.downloadDir || undefined,
       title: customTitle,
+      artist: customArtist,
       thumbnailDataUrl: inspect.thumbnailDataUrl,
       badge,
       trimEnabled: trimActive,
@@ -1760,6 +1819,7 @@ function applyDownloadProgressEvent(
             outputPath: ev.outputPath ?? d.outputPath,
             trackId: ev.track?.id ?? d.trackId,
             title: ev.track?.title || d.title,
+            uploader: ev.track?.artist || d.uploader,
             fileSize: ev.track?.fileSize ?? d.fileSize,
             duration: ev.track?.duration ?? d.duration,
             thumbnailDataUrl: ev.track?.coverDataUrl || d.thumbnailDataUrl,

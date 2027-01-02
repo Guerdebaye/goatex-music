@@ -34,6 +34,7 @@ export const Sidebar: React.FC = () => {
   const importFolder = useStudioStore((s) => s.importFolder);
   const loop = useStudioStore((s) => s.loop);
   const workingMode = useStudioStore((s) => s.workingMode);
+  const downloadHistory = useStudioStore((s) => s.downloadHistory);
 
   const [creatingPl, setCreatingPl] = useState(false);
   const [newPlName, setNewPlName] = useState('');
@@ -42,6 +43,9 @@ export const Sidebar: React.FC = () => {
   const favCount =
     tracks.filter((t) => t.isFavorite).length + ghostClips.filter((g) => g.isFavorite).length;
   const clipsCount = tracks.filter((t) => t.isExportedClip).length + ghostClips.length;
+  const activeDownload = downloadHistory.find(
+    (d) => d.status === 'preparing' || d.status === 'downloading' || d.status === 'processing'
+  );
 
   const listenItems: { id: NavSection; label: string; count?: number; icon: React.ReactNode }[] = [
     { id: 'home', label: 'Accueil', icon: <Home className="w-4 h-4" aria-hidden="true" /> },
@@ -88,6 +92,12 @@ export const Sidebar: React.FC = () => {
       {
         id: 'download',
         label: 'Télécharger',
+        badge: activeDownload
+          ? `${activeDownload.percent}%`
+          : downloadHistory.length > 0
+            ? String(downloadHistory.length)
+            : undefined,
+        dot: Boolean(activeDownload),
         icon: <Download className="w-4 h-4 text-[var(--cyan)]" aria-hidden="true" />,
       },
     ];

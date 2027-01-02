@@ -164,6 +164,7 @@ function defaultPersistedData(): PersistedData {
     recentTrackIds: [],
     totalListenSeconds: 0,
     userName: 'Auditeur GOATEX',
+    downloadHistory: [],
   };
 }
 
@@ -251,6 +252,7 @@ function loadPersistedData(): PersistedData {
       recentTrackIds: Array.isArray(parsed.recentTrackIds) ? parsed.recentTrackIds : [],
       totalListenSeconds: typeof parsed.totalListenSeconds === 'number' ? parsed.totalListenSeconds : 0,
       userName: parsed.userName || defaults.userName,
+      downloadHistory: Array.isArray(parsed.downloadHistory) ? parsed.downloadHistory : [],
     };
     // Seamlessly persist migrated DB or shrunk covers
     if (sourcePath === legacyPath || migratedCovers) {
@@ -1317,6 +1319,7 @@ app.whenReady().then(() => {
     getFfmpegPath,
     parseMediaTrack: parseAudioTrack,
     compressCoverBuffer,
+    getAppIcon: resolveWindowIcon,
   });
   createMainWindow();
 

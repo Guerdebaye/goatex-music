@@ -1,15 +1,18 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   CheckCircle2,
   ClipboardPaste,
+  Clock,
   Download,
   Film,
   FolderOpen,
+  History,
   Link2,
   Loader2,
   Music2,
   Play,
   RefreshCw,
+  RotateCcw,
   Search,
   Sparkles,
   Trash2,
@@ -17,70 +20,113 @@ import {
 } from 'lucide-react';
 import { getPlatform, isAndroidApp } from '../platform/bridge';
 import { useStudioStore } from '../store/useStudioStore';
-import type {
-  DownloadAudioFormat,
-  DownloadMode,
-  DownloadProgressEvent,
-  DownloaderStatus,
-  MediaInspectResult,
-} from '../types/audio';
-import { formatTime } from '../utils/time';
+import type { DownloadAudioFormat } from '../types/audio';
+import { formatFileSize, formatTime } from '../utils/time';
 import { ArtworkCover } from './ArtworkCover';
 import { GoatexFox } from './GoatexFox';
 
-interface DownloadJobItem {
-  jobId: string;
-  title: string;
-  url: string;
-  mode: DownloadMode;
-  badge: string;
-  thumbnailDataUrl?: string;
-  progress: DownloadProgressEvent;
+type HistoryFilter = 'all' | 'active' | 'video' | 'audio';
+
+function formatHistoryDate(ts?: number): string {
+  if (!ts) return '';
+  try {
+    return new Intl.DateTimeFormat('fr-FR', {
+      day: '2-digit',
+      month: 'short',
+      hour: '2-digit',
+      minute: '2-digit',
+    }).format(new Date(ts));
+  } catch {
+    return '';
+  }
 }
 
 export const DownloadView: React.FC = () => {
-  const addTracks = useStudioStore((s) => s.addTracks);
-  const playTrack = useStudioStore((s) => s.playTrack);
-  const setStageOpen = useStudioStore((s) => s.setStageOpen);
-  const addToast = useStudioStore((s) => s.addToast);
-  const importFolder = useStudioStore((s) => s.importFolder);
-  const importFiles = useStudioStore((s) => s.importFiles);
+  const tracks = useStudioStore((s) => s.tracks);
+  const status = useStudioStore((s) => s.downloaderStatus);
+  const urlInput = useStudioStore((s) => s.downloadUrlInput);
+  const inspecting = useStudioStore((s) => s.downloadInspecting);
+  const inspectResult = useStudioStore((s) => s.downloadInspectResult);
+  const mode = useStudioStore((s) => s.downloadMode);
+  const videoQuality = useStudioStore((s) => s.downloadVideoQuality);
+  const audioFormat = useStudioStore((s) => s.downloadAudioFormat);
+  const customDir = useStudioStore((s) => s.downloadDir);
+  const history = useStudioStore((s) => s.downloadHistory);
+  const highlightedId = useStudioStore((s) => s.highlightedDownloadId);
 
+  const setUrlInput = useStudioStore((s) => s.setDownloadUrlInput);
+  const setMode = useStudioStore((s) => s.setDownloadMode);
+  const setVideoQuality = useStudioStore((s) => s.setDownloadVideoQuality);
+  const setAudioFormat = useStudioStore((s) => s.setDownloadAudioFormat);
+  const chooseDownloadDir = useStudioStore((s) => s.chooseDownloadDir);
+  const inspectDownloadUrl = useStudioStore((s) => s.inspectDownloadUrl);
+  const startDownload = useStudioStore((s) => s.startDownload);
+  const redownloadRecord = useStudioStore((s) => s.redownloadRecord);
+  const cancelDownload = useStudioStore((s) => s.cancelDownload);
+  const removeDownloadRecord = useStudioStore((s) => s.removeDownloadRecord);
+  const clearCompletedDownloads = useStudioStore((s) => s.clearCompletedDownloads);
+  const updateDownloaderEngine = useStudioStore((s) => s.updateDownloaderEngine);
+  const openDownloadedItem = useStudioStore((s) => s.openDownloadedItem);
+  const clearHighlightedDownload = useStudioStore((s) => s.clearHighlightedDownload);
+  const addToast = useStudioStore((s) => s.addToast);
+
+  const [filter, setFilter] = useState<HistoryFilter>('all');
+  const [historyQuery, setHistoryQuery] = useState('');
+  const highlightRef = useRef<HTMLDivElement | null>(null);
   const android = isAndroidApp();
-  const [status, setStatus] = useState<DownloaderStatus | null>(null);
-  const [urlInput, setUrlInput] = useState('');
-  const [inspecting, setInspecting] = useState(false);
-  const [inspectResult, setInspectResult] = useState<MediaInspectResult | null>(null);
-  const [mode, setMode] = useState<DownloadMode>('video');
-  const [videoQuality, setVideoQuality] = useState<string>('1080');
-  const [audioFormat, setAudioFormat] = useState<DownloadAudioFormat>('mp3');
-  const [customDir, setCustomDir] = useState<string>('');
-  const [jobs, setJobs] = useState<DownloadJobItem[]>([]);
+
+  const trackCoverMap = useMemo(() => {
+    const m = new Map<string, string>();
+    for (const t of tracks) {
+      if (t.coverDataUrl) m.set(t.id, t.coverDataUrl);
+    }
+    return m;
+  }, [tracks]);
 
   useEffect(() => {
-    const plat = getPlatform();
-    void plat.getDownloaderStatus().then((st) => {
-      setStatus(st);
-      if (st.defaultDownloadDir) setCustomDir(st.defaultDownloadDir);
-    });
-    const offStatus = plat.onDownloaderStatus((st) => setStatus(st));
-    const offProg = plat.onDownloadProgress((ev) => {
-      setJobs((prev) =>
-        prev.map((j) => (j.jobId === ev.jobId ? { ...j, progress: ev } : j))
+    if (!highlightedId) return;
+    setFilter('all');
+    const tScroll = setTimeout(() => {
+      highlightRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }, 80);
+    const tClear = setTimeout(() => {
+      clearHighlightedDownload();
+    }, 4500);
+    return () => {
+      clearTimeout(tScroll);
+      clearTimeout(tClear);
+    };
+  }, [highlightedId, clearHighlightedDownload]);
+
+  const activeCount = useMemo(
+    () =>
+      history.filter(
+        (j) => j.status === 'preparing' || j.status === 'downloading' || j.status === 'processing'
+      ).length,
+    [history]
+  );
+
+  const filteredHistory = useMemo(() => {
+    const q = historyQuery.trim().toLowerCase();
+    return history.filter((item) => {
+      if (filter === 'active') {
+        if (item.status !== 'preparing' && item.status !== 'downloading' && item.status !== 'processing') {
+          return false;
+        }
+      } else if (filter === 'video' && item.mode !== 'video') {
+        return false;
+      } else if (filter === 'audio' && item.mode !== 'audio') {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        item.title.toLowerCase().includes(q) ||
+        (item.uploader || '').toLowerCase().includes(q) ||
+        (item.extractor || '').toLowerCase().includes(q) ||
+        item.badge.toLowerCase().includes(q)
       );
     });
-    return () => {
-      offStatus();
-      offProg();
-    };
-  }, []);
-
-  const activeCount = jobs.filter(
-    (j) =>
-      j.progress.status === 'preparing' ||
-      j.progress.status === 'downloading' ||
-      j.progress.status === 'processing'
-  ).length;
+  }, [history, filter, historyQuery]);
 
   const handlePaste = async () => {
     try {
@@ -89,140 +135,33 @@ export const DownloadView: React.FC = () => {
         const cleaned = text.trim();
         setUrlInput(cleaned);
         if (!inspecting && /https?:\/\//i.test(cleaned)) {
-          void handleInspect(undefined, cleaned);
+          void inspectDownloadUrl(cleaned);
         }
       }
     } catch {
-      addToast({ title: 'Colle ton lien dans le champ ci-dessous (Ctrl + V)', tone: 'info' });
+      addToast({ title: 'Colle ton lien dans le champ ci-dessous', tone: 'info' });
     }
   };
 
-  const handleInspect = async (e?: React.FormEvent, explicitUrl?: string) => {
-    e?.preventDefault();
-    const cleaned = (explicitUrl ?? urlInput).trim();
-    if (!cleaned || inspecting) return;
-    setInspecting(true);
-    setInspectResult(null);
-    const res = await getPlatform().inspectMediaUrl(cleaned);
-    setInspecting(false);
-    setInspectResult(res);
-    if (res.success && res.videoHeights && res.videoHeights.length > 0) {
-      const preferred = res.videoHeights.includes(1080)
-        ? '1080'
-        : String(res.videoHeights[0]);
-      setVideoQuality(preferred);
-    }
-    const refreshed = await getPlatform().getDownloaderStatus();
-    setStatus(refreshed);
+  const handleAnalyzeSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    void inspectDownloadUrl();
   };
 
-  const handleChooseDir = async () => {
-    const dir = await getPlatform().chooseDownloadDir();
-    if (dir) setCustomDir(dir);
-  };
-
-  const handleStartDownload = async () => {
-    if (!inspectResult?.success) return;
-    const jobId = `dl_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-    const badge =
-      mode === 'video'
-        ? videoQuality === 'best'
-          ? 'MP4 Max'
-          : `MP4 ${videoQuality}p`
-        : audioFormat.toUpperCase();
-
-    const newItem: DownloadJobItem = {
-      jobId,
-      title: inspectResult.title || 'Téléchargement GOATEX',
-      url: inspectResult.url,
-      mode,
-      badge,
-      thumbnailDataUrl: inspectResult.thumbnailDataUrl,
-      progress: {
-        jobId,
-        status: 'preparing',
-        percent: 1,
-        detail: 'Démarrage du téléchargement…',
-      },
-    };
-    setJobs((prev) => [newItem, ...prev]);
-
-    const res = await getPlatform().startMediaDownload({
-      jobId,
-      url: inspectResult.url,
-      mode,
-      videoQuality,
-      audioFormat,
-      outputDir: customDir || undefined,
-    });
-
-    setJobs((prev) =>
-      prev.map((j) => (j.jobId === jobId ? { ...j, progress: res } : j))
-    );
-    if (res.status === 'done' && res.track) {
-      addTracks([res.track]);
-      addToast({
-        title: `Téléchargement terminé : ${res.track.title}`,
-        detail: 'Ajouté automatiquement à ta bibliothèque GOATEX MUSIC',
-        tone: 'success',
-      });
-    } else if (res.status === 'error') {
-      addToast({
-        title: 'Échec du téléchargement',
-        detail: res.error || 'Vérifie ta connexion ou mets à jour yt-dlp.',
-        tone: 'warning',
-      });
-    }
-  };
-
-  if (android) {
-    return (
-      <div className="h-full overflow-y-auto px-5 py-6 space-y-5 max-w-3xl mx-auto">
-        <div className="flex items-center gap-3">
-          <div className="w-12 h-12 shrink-0 flex items-center justify-center">
-            <GoatexFox expr="guiding" className="w-full h-full" />
-          </div>
-          <div>
-            <div className="text-[11px] font-mono-studio uppercase tracking-[0.18em] text-[var(--accent)] font-semibold">
-              Téléchargeur Média
-            </div>
-            <h1 className="font-display text-2xl font-bold text-[var(--text-primary)]">
-              YouTube, TikTok &amp; Facebook
-            </h1>
-          </div>
-        </div>
-
-        <div className="gx-surface rounded-3xl p-5 space-y-3">
-          <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
-            Le téléchargement direct multi-sites (`yt-dlp` + FFmpeg) fonctionne nativement sur{' '}
-            <strong className="text-[var(--text-primary)]">GOATEX MUSIC Windows PC</strong> sans
-            serveur tiers. Sur Android, tu peux scanner et lire toutes tes vidéos (`.mp4`, `.webm`,
-            `.mkv`) et musiques locales avec l’Alchimie Sonore.
-          </p>
-          <div className="flex flex-wrap gap-2 pt-1">
-            <button
-              type="button"
-              onClick={() => void importFolder()}
-              className="cursor-pointer gx-btn-primary flex items-center gap-1.5 px-4 py-2 rounded-full text-xs font-semibold"
-            >
-              <FolderOpen className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>Scanner musiques &amp; vidéos</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => void importFiles()}
-              className="cursor-pointer gx-btn flex items-center gap-1.5 px-4 py-2 rounded-full text-xs font-medium"
-            >
-              <span>Choisir des fichiers</span>
-            </button>
-          </div>
-        </div>
-      </div>
-    );
-  }
+  const audioFormatChoices: { id: DownloadAudioFormat; label: string }[] = android
+    ? [
+        { id: 'm4a', label: 'M4A (AAC Natif Rapide)' },
+        { id: 'mp3', label: 'MP3 (Si source MP3)' },
+      ]
+    : [
+        { id: 'mp3', label: 'MP3 (320 kbps)' },
+        { id: 'm4a', label: 'M4A (AAC)' },
+        { id: 'wav', label: 'WAV (Sans perte)' },
+        { id: 'flac', label: 'FLAC (Studio)' },
+      ];
 
   return (
-    <div className="h-full overflow-y-auto px-6 lg:px-8 py-6 space-y-6 max-w-5xl">
+    <div className="h-full overflow-y-auto px-4 sm:px-6 lg:px-8 py-5 sm:py-6 space-y-6 max-w-5xl">
       {/* Header */}
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div className="flex items-center gap-3.5">
@@ -236,19 +175,19 @@ export const DownloadView: React.FC = () => {
           <div>
             <div className="flex items-center gap-2 text-[11px] font-mono-studio uppercase tracking-[0.18em] text-[var(--accent)] font-semibold">
               <Download className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>Extracteur Direct — Style ClipGrab</span>
+              <span>Extracteur Direct — {android ? 'Android Natif' : 'Style ClipGrab'}</span>
             </div>
-            <h1 className="font-display text-3xl font-bold text-[var(--text-primary)] mt-0.5">
+            <h1 className="font-display text-2xl sm:text-3xl font-bold text-[var(--text-primary)] mt-0.5">
               Télécharger Vidéo &amp; Musique
             </h1>
             <p className="text-xs text-[var(--text-secondary)] mt-1">
-              YouTube, TikTok, Facebook, Instagram &amp; +1 000 sites — choisis Vidéo MP4 ou Audio
-              seul avant de télécharger.
+              YouTube, TikTok, Facebook &amp; liens directs — analyse rapide, choix Vidéo MP4 ou Son
+              seul, poursuite en arrière-plan.
             </p>
           </div>
         </div>
 
-        {/* Engine Status & One-Click yt-dlp Self-Update */}
+        {/* Engine Status & Update (Windows) or Native Badge (Android) */}
         <div className="flex flex-wrap items-center gap-2">
           <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[11px] font-mono-studio gx-surface">
             <Sparkles className="w-3 h-3 text-[var(--accent)]" aria-hidden="true" />
@@ -256,29 +195,31 @@ export const DownloadView: React.FC = () => {
               {status?.updating
                 ? `Moteur ${status.progress ?? 0}%…`
                 : status?.engineReady
-                  ? `Moteur yt-dlp ${status.engineVersion ? `v${status.engineVersion}` : 'prêt'}`
+                  ? status.engineVersion || 'Moteur prêt'
                   : 'Moteur prêt à installer au 1er lien'}
             </span>
           </span>
-          <button
-            type="button"
-            disabled={Boolean(status?.updating)}
-            onClick={() => void getPlatform().updateDownloaderEngine()}
-            title="Mettre à jour yt-dlp si un site (YouTube/TikTok) a changé"
-            className="cursor-pointer gx-btn flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium disabled:opacity-50"
-          >
-            <RefreshCw
-              className={`w-3.5 h-3.5 text-[var(--cyan)] ${status?.updating ? 'animate-spin' : ''}`}
-              aria-hidden="true"
-            />
-            <span>Mettre à jour moteur</span>
-          </button>
+          {!android && (
+            <button
+              type="button"
+              disabled={Boolean(status?.updating)}
+              onClick={() => void updateDownloaderEngine()}
+              title="Mettre à jour yt-dlp si un site (YouTube/TikTok) a changé"
+              className="cursor-pointer gx-btn flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium disabled:opacity-50"
+            >
+              <RefreshCw
+                className={`w-3.5 h-3.5 text-[var(--cyan)] ${status?.updating ? 'animate-spin' : ''}`}
+                aria-hidden="true"
+              />
+              <span>Mettre à jour moteur</span>
+            </button>
+          )}
         </div>
       </div>
 
       {/* URL Paste & Analyze Form */}
-      <section className="gx-surface rounded-3xl p-5 lg:p-6 space-y-3">
-        <form onSubmit={(e) => void handleInspect(e)} className="flex flex-col sm:flex-row gap-2.5">
+      <section className="gx-surface rounded-3xl p-4 sm:p-5 lg:p-6 space-y-3">
+        <form onSubmit={handleAnalyzeSubmit} className="flex flex-col sm:flex-row gap-2.5">
           <div className="relative flex-1 flex items-center">
             <Link2
               className="w-4 h-4 text-[var(--text-muted)] absolute left-3.5 pointer-events-none"
@@ -313,7 +254,7 @@ export const DownloadView: React.FC = () => {
             ) : (
               <Search className="w-4 h-4" aria-hidden="true" />
             )}
-            <span>{inspecting ? 'Analyse…' : 'Analyser le lien'}</span>
+            <span>{inspecting ? 'Analyse rapide…' : 'Analyser le lien'}</span>
           </button>
         </form>
 
@@ -339,9 +280,9 @@ export const DownloadView: React.FC = () => {
         )}
       </section>
 
-      {/* Media Preview & Mode Choice Card (ClipGrab Picker) */}
+      {/* Media Preview & Mode Choice Card */}
       {inspectResult && inspectResult.success && (
-        <section className="gx-elevated rounded-3xl p-5 lg:p-6 grid grid-cols-1 md:grid-cols-12 gap-5 border border-[var(--accent-border)]">
+        <section className="gx-elevated rounded-3xl p-4 sm:p-5 lg:p-6 grid grid-cols-1 md:grid-cols-12 gap-5 border border-[var(--accent-border)]">
           {/* Thumbnail & Media Meta */}
           <div className="md:col-span-5 space-y-3">
             <div className="relative aspect-video rounded-2xl overflow-hidden border border-[var(--border-subtle)] bg-black">
@@ -386,25 +327,25 @@ export const DownloadView: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => setMode('video')}
-                    className={`cursor-pointer flex items-center justify-center gap-2 px-4 py-3 rounded-2xl text-xs font-semibold border transition-all ${
+                    className={`cursor-pointer flex items-center justify-center gap-2 px-3 sm:px-4 py-3 rounded-2xl text-xs font-semibold border transition-all ${
                       mode === 'video'
                         ? 'bg-[var(--accent-soft)] border-[var(--accent)] text-[var(--accent)]'
                         : 'gx-well border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
                     }`}
                   >
-                    <Film className="w-4 h-4" aria-hidden="true" />
+                    <Film className="w-4 h-4 shrink-0" aria-hidden="true" />
                     <span>Vidéo + Audio (MP4)</span>
                   </button>
                   <button
                     type="button"
                     onClick={() => setMode('audio')}
-                    className={`cursor-pointer flex items-center justify-center gap-2 px-4 py-3 rounded-2xl text-xs font-semibold border transition-all ${
+                    className={`cursor-pointer flex items-center justify-center gap-2 px-3 sm:px-4 py-3 rounded-2xl text-xs font-semibold border transition-all ${
                       mode === 'audio'
                         ? 'bg-[var(--accent-soft)] border-[var(--accent)] text-[var(--accent)]'
                         : 'gx-well border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
                     }`}
                   >
-                    <Music2 className="w-4 h-4" aria-hidden="true" />
+                    <Music2 className="w-4 h-4 shrink-0" aria-hidden="true" />
                     <span>Son seulement (Audio)</span>
                   </button>
                 </div>
@@ -445,14 +386,7 @@ export const DownloadView: React.FC = () => {
                     Format audio
                   </div>
                   <div className="flex flex-wrap gap-2">
-                    {(
-                      [
-                        { id: 'mp3', label: 'MP3 (320 kbps)' },
-                        { id: 'm4a', label: 'M4A (AAC)' },
-                        { id: 'wav', label: 'WAV (Sans perte)' },
-                        { id: 'flac', label: 'FLAC (Studio)' },
-                      ] as { id: DownloadAudioFormat; label: string }[]
-                    ).map((fmt) => (
+                    {audioFormatChoices.map((fmt) => (
                       <button
                         key={fmt.id}
                         type="button"
@@ -477,22 +411,27 @@ export const DownloadView: React.FC = () => {
                     Dossier de destination
                   </span>
                   <span className="font-mono-studio text-[11px] text-[var(--text-primary)] truncate block">
-                    {customDir || 'Téléchargements\\GOATEX Téléchargements'}
+                    {customDir ||
+                      (android
+                        ? 'Download/GOATEX Téléchargements'
+                        : 'Téléchargements\\GOATEX Téléchargements')}
                   </span>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => void handleChooseDir()}
-                  className="cursor-pointer gx-btn px-3 py-1.5 rounded-xl text-[11px] font-medium shrink-0"
-                >
-                  Changer
-                </button>
+                {!android && (
+                  <button
+                    type="button"
+                    onClick={() => void chooseDownloadDir()}
+                    className="cursor-pointer gx-btn px-3 py-1.5 rounded-xl text-[11px] font-medium shrink-0"
+                  >
+                    Changer
+                  </button>
+                )}
               </div>
             </div>
 
             <button
               type="button"
-              onClick={() => void handleStartDownload()}
+              onClick={() => void startDownload()}
               className="cursor-pointer gx-btn-primary w-full flex items-center justify-center gap-2 py-3 rounded-2xl text-sm font-semibold"
             >
               <Download className="w-4 h-4" aria-hidden="true" />
@@ -506,45 +445,111 @@ export const DownloadView: React.FC = () => {
         </section>
       )}
 
-      {/* Downloads Queue */}
-      {jobs.length > 0 && (
-        <section className="space-y-3 pb-6">
-          <div className="flex items-center justify-between">
-            <h2 className="font-display text-sm font-bold uppercase tracking-wider text-[var(--text-muted)]">
-              Téléchargements ({jobs.length})
+      {/* Persistent Download Queue & Complete History */}
+      <section className="space-y-3 pb-8">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <History className="w-4 h-4 text-[var(--accent)]" aria-hidden="true" />
+            <h2 className="font-display text-sm font-bold uppercase tracking-wider text-[var(--text-primary)]">
+              Historique &amp; File ({history.length})
             </h2>
-            {jobs.some((j) => j.progress.status === 'done' || j.progress.status === 'error' || j.progress.status === 'canceled') && (
+            {activeCount > 0 && (
+              <span className="px-2 py-0.5 rounded-full text-[10px] font-mono-studio bg-[var(--accent-soft)] text-[var(--accent)] border border-[var(--accent-border)]">
+                {activeCount} en cours
+              </span>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            {(
+              [
+                { id: 'all', label: 'Tout' },
+                { id: 'active', label: `En cours${activeCount ? ` (${activeCount})` : ''}` },
+                { id: 'video', label: 'Vidéos' },
+                { id: 'audio', label: 'Audio' },
+              ] as { id: HistoryFilter; label: string }[]
+            ).map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setFilter(tab.id)}
+                className={`cursor-pointer px-3 py-1 rounded-full text-[11px] font-medium border transition-colors ${
+                  filter === tab.id
+                    ? 'bg-[var(--accent)] text-white border-[var(--accent)]'
+                    : 'gx-btn text-[var(--text-secondary)]'
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
+
+            {history.some(
+              (j) => j.status === 'done' || j.status === 'error' || j.status === 'canceled'
+            ) && (
               <button
                 type="button"
-                onClick={() =>
-                  setJobs((prev) =>
-                    prev.filter(
-                      (j) =>
-                        j.progress.status === 'preparing' ||
-                        j.progress.status === 'downloading' ||
-                        j.progress.status === 'processing'
-                    )
-                  )
-                }
-                className="cursor-pointer flex items-center gap-1 text-xs text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                onClick={clearCompletedDownloads}
+                className="cursor-pointer flex items-center gap-1 px-2.5 py-1 text-xs text-[var(--text-muted)] hover:text-[var(--crimson)]"
               >
                 <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
                 <span>Effacer terminés</span>
               </button>
             )}
           </div>
+        </div>
 
+        {history.length > 4 && (
+          <div className="relative">
+            <Search
+              className="w-3.5 h-3.5 text-[var(--text-muted)] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
+              aria-hidden="true"
+            />
+            <input
+              type="text"
+              value={historyQuery}
+              onChange={(e) => setHistoryQuery(e.target.value)}
+              placeholder="Filtrer l’historique par titre, artiste ou format…"
+              className="w-full pl-9 pr-3 py-2 rounded-xl text-xs bg-[var(--bg-well)] border border-[var(--border-subtle)] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
+            />
+          </div>
+        )}
+
+        {filteredHistory.length === 0 ? (
+          <div className="gx-surface rounded-2xl p-6 text-center text-xs text-[var(--text-muted)] space-y-1">
+            <Clock className="w-5 h-5 mx-auto opacity-50 mb-1" aria-hidden="true" />
+            <p>
+              {history.length === 0
+                ? 'Aucun téléchargement dans l’historique pour le moment.'
+                : 'Aucun téléchargement ne correspond à ce filtre.'}
+            </p>
+            <p className="text-[11px] opacity-80">
+              Tu peux changer d’onglet et écouter ta musique librement pendant un téléchargement :
+              il continue sans interruption et reste sauvegardé ici.
+            </p>
+          </div>
+        ) : (
           <div className="space-y-2.5">
-            {jobs.map((job) => {
-              const st = job.progress.status;
+            {filteredHistory.map((job) => {
+              const st = job.status;
               const isBusy = st === 'preparing' || st === 'downloading' || st === 'processing';
+              const isHighlighted = highlightedId === job.jobId;
+              const coverSrc =
+                (job.trackId ? trackCoverMap.get(job.trackId) : undefined) ||
+                job.thumbnailDataUrl;
+
               return (
                 <div
                   key={job.jobId}
-                  className="gx-surface rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center gap-4"
+                  ref={isHighlighted ? highlightRef : undefined}
+                  style={{ contentVisibility: 'auto', containIntrinsicSize: '0 84px' }}
+                  className={`gx-surface rounded-2xl p-3.5 sm:p-4 flex flex-col sm:flex-row sm:items-center gap-3.5 transition-all ${
+                    isHighlighted
+                      ? 'ring-2 ring-[var(--accent)] border-[var(--accent)] bg-[var(--accent-soft)]'
+                      : ''
+                  }`}
                 >
                   <ArtworkCover
-                    src={job.progress.track?.coverDataUrl || job.thumbnailDataUrl}
+                    src={coverSrc}
                     label={job.title}
                     isVideo={job.mode === 'video'}
                     sizeClass="w-16 h-12"
@@ -554,11 +559,18 @@ export const DownloadView: React.FC = () => {
                   <div className="flex-1 min-w-0 space-y-1.5">
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-xs font-semibold text-[var(--text-primary)] truncate">
-                        {job.progress.track?.title || job.title}
+                        {job.title}
                       </span>
-                      <span className="shrink-0 px-2 py-0.5 rounded-md bg-[var(--bg-well)] font-mono-studio text-[10px] text-[var(--accent)]">
-                        {job.badge}
-                      </span>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {job.extractor && (
+                          <span className="hidden sm:inline px-2 py-0.5 rounded-md bg-[var(--bg-well)] font-mono-studio text-[10px] text-[var(--text-muted)]">
+                            {job.extractor}
+                          </span>
+                        )}
+                        <span className="px-2 py-0.5 rounded-md bg-[var(--bg-well)] font-mono-studio text-[10px] text-[var(--accent)]">
+                          {job.badge}
+                        </span>
+                      </div>
                     </div>
 
                     {isBusy ? (
@@ -566,49 +578,65 @@ export const DownloadView: React.FC = () => {
                         <div className="h-1.5 rounded-full bg-[var(--bg-well)] overflow-hidden">
                           <div
                             className="h-full bg-[var(--accent)] transition-all duration-200"
-                            style={{ width: `${job.progress.percent}%` }}
+                            style={{ width: `${job.percent}%` }}
                           />
                         </div>
                         <div className="flex items-center justify-between text-[11px] font-mono-studio text-[var(--text-secondary)]">
-                          <span>{job.progress.detail || 'En cours…'}</span>
-                          <span>
-                            {job.progress.percent}%
-                            {job.progress.speed ? ` • ${job.progress.speed}` : ''}
-                            {job.progress.eta ? ` • ETA ${job.progress.eta}` : ''}
+                          <span className="truncate">{job.detail || 'En cours…'}</span>
+                          <span className="shrink-0 ml-2">
+                            {job.percent}%
+                            {job.speed ? ` • ${job.speed}` : ''}
+                            {job.eta ? ` • ETA ${job.eta}` : ''}
                           </span>
                         </div>
                       </>
                     ) : st === 'done' ? (
-                      <div className="flex items-center gap-1.5 text-[11px] text-[var(--emerald)]">
-                        <CheckCircle2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                        <span className="truncate">{job.progress.detail}</span>
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-[var(--emerald)]">
+                        <span className="inline-flex items-center gap-1">
+                          <CheckCircle2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                          <span>Téléchargé</span>
+                        </span>
+                        {job.fileSize && job.fileSize > 0 && (
+                          <span className="font-mono-studio text-[var(--text-muted)]">
+                            • {formatFileSize(job.fileSize)}
+                          </span>
+                        )}
+                        {job.duration && job.duration > 0 && (
+                          <span className="font-mono-studio text-[var(--text-muted)]">
+                            • {formatTime(job.duration)}
+                          </span>
+                        )}
+                        <span className="font-mono-studio text-[var(--text-muted)]">
+                          • {formatHistoryDate(job.completedAt || job.createdAt)}
+                        </span>
                       </div>
                     ) : (
-                      <div className="text-[11px] text-[var(--crimson)] truncate">
-                        {job.progress.error || job.progress.detail || 'Annulé'}
+                      <div className="flex items-center gap-2 text-[11px] text-[var(--crimson)]">
+                        <span className="truncate">{job.error || job.detail || 'Annulé'}</span>
+                        <span className="font-mono-studio text-[10px] text-[var(--text-muted)] shrink-0">
+                          • {formatHistoryDate(job.completedAt || job.createdAt)}
+                        </span>
                       </div>
                     )}
                   </div>
 
-                  <div className="flex items-center gap-2 shrink-0">
+                  <div className="flex items-center gap-1.5 shrink-0">
                     {isBusy && (
                       <button
                         type="button"
-                        onClick={() => void getPlatform().cancelMediaDownload(job.jobId)}
+                        onClick={() => void cancelDownload(job.jobId)}
                         aria-label="Annuler"
+                        title="Annuler le téléchargement"
                         className="cursor-pointer gx-btn p-2 rounded-xl text-[var(--text-secondary)] hover:text-[var(--crimson)]"
                       >
                         <X className="w-4 h-4" aria-hidden="true" />
                       </button>
                     )}
 
-                    {st === 'done' && job.progress.track && (
+                    {st === 'done' && (
                       <button
                         type="button"
-                        onClick={() => {
-                          void playTrack(job.progress.track!.id);
-                          if (job.progress.track!.isVideo) setStageOpen(true);
-                        }}
+                        onClick={() => void openDownloadedItem(job)}
                         className="cursor-pointer gx-btn-primary flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold"
                       >
                         <Play className="w-3.5 h-3.5" fill="currentColor" aria-hidden="true" />
@@ -616,14 +644,38 @@ export const DownloadView: React.FC = () => {
                       </button>
                     )}
 
-                    {st === 'done' && job.progress.outputPath && (
+                    {st === 'done' && job.outputPath && (
                       <button
                         type="button"
-                        onClick={() => void getPlatform().revealInFolder(job.progress.outputPath!)}
-                        title="Ouvrir dans l’Explorateur"
+                        onClick={() => void getPlatform().revealInFolder(job.outputPath!)}
+                        title={android ? 'Ouvrir avec un lecteur externe' : 'Ouvrir dans l’Explorateur'}
                         className="cursor-pointer gx-btn p-2 rounded-xl text-[var(--text-secondary)]"
                       >
                         <FolderOpen className="w-4 h-4" aria-hidden="true" />
+                      </button>
+                    )}
+
+                    {!isBusy && job.url && (
+                      <button
+                        type="button"
+                        onClick={() => redownloadRecord(job)}
+                        title="Ré-analyser / retélécharger ce lien"
+                        aria-label="Retélécharger"
+                        className="cursor-pointer gx-btn p-2 rounded-xl text-[var(--text-secondary)] hover:text-[var(--accent)]"
+                      >
+                        <RotateCcw className="w-4 h-4" aria-hidden="true" />
+                      </button>
+                    )}
+
+                    {!isBusy && (
+                      <button
+                        type="button"
+                        onClick={() => removeDownloadRecord(job.jobId)}
+                        title="Supprimer de l’historique"
+                        aria-label="Supprimer"
+                        className="cursor-pointer gx-btn p-2 rounded-xl text-[var(--text-muted)] hover:text-[var(--crimson)]"
+                      >
+                        <Trash2 className="w-4 h-4" aria-hidden="true" />
                       </button>
                     )}
                   </div>
@@ -631,8 +683,8 @@ export const DownloadView: React.FC = () => {
               );
             })}
           </div>
-        </section>
-      )}
+        )}
+      </section>
     </div>
   );
 };

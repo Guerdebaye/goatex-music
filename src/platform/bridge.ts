@@ -1,6 +1,7 @@
 import { extractWaveformInBrowser, renderAudioCutToWavBase64 } from '../audio/wavEncoder';
 import type {
   DownloadMediaOptions,
+  DownloadNotificationPayload,
   DownloadProgressEvent,
   DownloaderStatus,
   ExportAudioOptions,
@@ -50,6 +51,12 @@ interface AndroidNativeBridge {
   checkForUpdates?: (silent: boolean) => void;
   applyUpdate?: () => void;
   rollbackOta?: () => void;
+  getDownloaderStatus?: () => string;
+  inspectMediaUrl?: (url: string, callbackId: string) => void;
+  startMediaDownload?: (optionsJson: string, callbackId: string) => void;
+  cancelMediaDownload?: (jobId: string) => boolean;
+  openDownloadedFile?: (filePath: string) => boolean;
+  consumePendingDownloadClick?: () => string;
 }
 
 declare global {
@@ -58,6 +65,8 @@ declare global {
     __goatexNativeCallback?: (callbackId: string, jsonPayload: string) => void;
     __goatexUpdateStatus?: (jsonPayload: string) => void;
     __goatexExportProgress?: (pct: number) => void;
+    __goatexDownloadProgress?: (jsonPayload: string) => void;
+    __goatexDownloadNotificationClick?: (jsonPayload: string) => void;
     __goatexMediaAction?: (action: string) => void;
     __goatexHandleBack?: () => boolean;
   }
@@ -66,6 +75,9 @@ declare global {
 const pendingAndroidCallbacks = new Map<string, (payload: string) => void>();
 const exportProgressListeners = new Set<(pct: number) => void>();
 const updateStatusListeners = new Set<(status: UpdateStatus) => void>();
+const downloadProgressListeners = new Set<(ev: DownloadProgressEvent) => void>();
+const downloaderStatusListeners = new Set<(st: DownloaderStatus) => void>();
+const downloadNotifClickListeners = new Set<(payload: DownloadNotificationPayload) => void>();
 let activeMediaHandlers: {
   onPlay: () => void;
   onPause: () => void;
@@ -75,8 +87,8 @@ let activeMediaHandlers: {
 
 export const DEFAULT_UPDATE_STATUS: UpdateStatus = {
   state: 'idle',
-  currentAppVersion: '3.1.1',
-  currentBundleVersion: 'v3.1.1 (intégré)',
+  currentAppVersion: '3.2.0',
+  currentBundleVersion: 'v3.2.0 (intégré)',
   otaActive: false,
 };
 
@@ -99,6 +111,24 @@ window.__goatexUpdateStatus = (jsonPayload: string) => {
 
 window.__goatexExportProgress = (pct: number) => {
   exportProgressListeners.forEach((fn) => fn(pct));
+};
+
+window.__goatexDownloadProgress = (jsonPayload: string) => {
+  try {
+    const ev = JSON.parse(jsonPayload) as DownloadProgressEvent;
+    downloadProgressListeners.forEach((fn) => fn(ev));
+  } catch {
+    // Ignore malformed payload
+  }
+};
+
+window.__goatexDownloadNotificationClick = (jsonPayload: string) => {
+  try {
+    const payload = JSON.parse(jsonPayload) as DownloadNotificationPayload;
+    downloadNotifClickListeners.forEach((fn) => fn(payload));
+  } catch {
+    // Ignore malformed payload
+  }
 };
 
 window.__goatexMediaAction = (action: string) => {
@@ -144,6 +174,7 @@ function defaultData(): PersistedData {
     recentTrackIds: [],
     totalListenSeconds: 0,
     userName: 'Auditeur GOATEX',
+    downloadHistory: [],
   };
 }
 
@@ -269,8 +300,11 @@ const androidApi: GoatexAPI = {
       };
     }
   },
-  revealInFolder: async () => {
-    window.GoatexAndroid?.showToast('Clips enregistrés dans Music/GOATEX Clips');
+  revealInFolder: async (filePath: string) => {
+    const opened = window.GoatexAndroid?.openDownloadedFile?.(filePath);
+    if (!opened) {
+      window.GoatexAndroid?.showToast('Fichiers enregistrés dans Download / Music (GOATEX)');
+    }
   },
   setWindowMode: async (_mode: InterfaceMode) => {},
   windowMinimize: () => {},
@@ -324,37 +358,98 @@ const androidApi: GoatexAPI = {
       updateStatusListeners.delete(callback);
     };
   },
-  getDownloaderStatus: async (): Promise<DownloaderStatus> => ({
-    supported: false,
-    engineReady: false,
-    defaultDownloadDir: 'Download',
-    detail: 'Disponible sur GOATEX MUSIC Windows PC.',
-  }),
-  ensureDownloaderEngine: async (): Promise<DownloaderStatus> => ({
-    supported: false,
-    engineReady: false,
-    defaultDownloadDir: 'Download',
-  }),
-  updateDownloaderEngine: async (): Promise<DownloaderStatus> => ({
-    supported: false,
-    engineReady: false,
-    defaultDownloadDir: 'Download',
-  }),
+  getDownloaderStatus: async (): Promise<DownloaderStatus> => {
+    try {
+      const raw = window.GoatexAndroid?.getDownloaderStatus?.();
+      if (raw) return JSON.parse(raw) as DownloaderStatus;
+    } catch {
+      // Ignore
+    }
+    return {
+      supported: true,
+      engineReady: true,
+      engineVersion: 'Android Natif',
+      defaultDownloadDir: 'Download/GOATEX Téléchargements',
+      detail: 'Moteur natif Android (YouTube, TikTok, Facebook) prêt',
+    };
+  },
+  ensureDownloaderEngine: async (): Promise<DownloaderStatus> =>
+    androidApi.getDownloaderStatus(),
+  updateDownloaderEngine: async (): Promise<DownloaderStatus> =>
+    androidApi.getDownloaderStatus(),
   chooseDownloadDir: async () => null,
-  inspectMediaUrl: async (url: string): Promise<MediaInspectResult> => ({
-    success: false,
-    url,
-    error: 'Téléchargeur yt-dlp disponible uniquement sur GOATEX MUSIC Windows PC.',
-  }),
-  startMediaDownload: async (opts: DownloadMediaOptions): Promise<DownloadProgressEvent> => ({
-    jobId: opts.jobId,
-    status: 'error',
-    percent: 0,
-    error: 'Disponible uniquement sur Windows PC.',
-  }),
-  cancelMediaDownload: async () => false,
-  onDownloadProgress: () => () => {},
-  onDownloaderStatus: () => () => {},
+  inspectMediaUrl: async (url: string): Promise<MediaInspectResult> => {
+    if (!window.GoatexAndroid?.inspectMediaUrl) {
+      return {
+        success: false,
+        url,
+        error: 'Pont natif Android indisponible.',
+      };
+    }
+    return callAndroidAsync<MediaInspectResult>(
+      (cbId) => window.GoatexAndroid?.inspectMediaUrl?.(url, cbId),
+      {
+        success: false,
+        url,
+        error: 'Impossible d’analyser ce lien sur Android.',
+      }
+    );
+  },
+  startMediaDownload: async (opts: DownloadMediaOptions): Promise<DownloadProgressEvent> => {
+    if (!window.GoatexAndroid?.startMediaDownload) {
+      return {
+        jobId: opts.jobId,
+        status: 'error',
+        percent: 0,
+        error: 'Pont de téléchargement Android indisponible.',
+      };
+    }
+    return callAndroidAsync<DownloadProgressEvent>(
+      (cbId) => window.GoatexAndroid?.startMediaDownload?.(JSON.stringify(opts), cbId),
+      {
+        jobId: opts.jobId,
+        status: 'error',
+        percent: 0,
+        error: 'Téléchargement Android interrompu.',
+      }
+    );
+  },
+  cancelMediaDownload: async (jobId: string) => {
+    try {
+      return Boolean(window.GoatexAndroid?.cancelMediaDownload?.(jobId));
+    } catch {
+      return false;
+    }
+  },
+  onDownloadProgress: (callback: (ev: DownloadProgressEvent) => void) => {
+    downloadProgressListeners.add(callback);
+    return () => {
+      downloadProgressListeners.delete(callback);
+    };
+  },
+  onDownloaderStatus: (callback: (st: DownloaderStatus) => void) => {
+    downloaderStatusListeners.add(callback);
+    return () => {
+      downloaderStatusListeners.delete(callback);
+    };
+  },
+  onDownloadNotificationClick: (callback: (payload: DownloadNotificationPayload) => void) => {
+    downloadNotifClickListeners.add(callback);
+    try {
+      const pendingRaw = window.GoatexAndroid?.consumePendingDownloadClick?.();
+      if (pendingRaw) {
+        const parsed = JSON.parse(pendingRaw) as DownloadNotificationPayload;
+        if (parsed?.jobId) {
+          setTimeout(() => callback(parsed), 50);
+        }
+      }
+    } catch {
+      // Ignore
+    }
+    return () => {
+      downloadNotifClickListeners.delete(callback);
+    };
+  },
 };
 
 const fallbackWebApi: GoatexAPI = {
@@ -418,17 +513,18 @@ const fallbackWebApi: GoatexAPI = {
   inspectMediaUrl: async (url: string) => ({
     success: false,
     url,
-    error: 'Disponible sur GOATEX MUSIC Windows PC.',
+    error: 'Disponible sur GOATEX MUSIC Windows PC et Android.',
   }),
   startMediaDownload: async (opts: DownloadMediaOptions) => ({
     jobId: opts.jobId,
     status: 'error',
     percent: 0,
-    error: 'Disponible sur GOATEX MUSIC Windows PC.',
+    error: 'Disponible sur GOATEX MUSIC Windows PC et Android.',
   }),
   cancelMediaDownload: async () => false,
   onDownloadProgress: () => () => {},
   onDownloaderStatus: () => () => {},
+  onDownloadNotificationClick: () => () => {},
 };
 
 export function getPlatform(): GoatexAPI {

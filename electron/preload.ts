@@ -91,6 +91,14 @@ const api: GoatexAPI = {
     ipcRenderer.on('downloader-status-event', handler);
     return () => ipcRenderer.removeListener('downloader-status-event', handler);
   },
+  onDownloadNotificationClick: (callback) => {
+    const handler = (
+      _ev: Electron.IpcRendererEvent,
+      payload: import('../src/types/audio').DownloadNotificationPayload
+    ) => callback(payload);
+    ipcRenderer.on('download-notification-click', handler);
+    return () => ipcRenderer.removeListener('download-notification-click', handler);
+  },
 };
 
 contextBridge.exposeInMainWorld('goatex', api);

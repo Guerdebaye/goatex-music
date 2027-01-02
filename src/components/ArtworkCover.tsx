@@ -66,6 +66,8 @@ export const ArtworkCover: React.FC<ArtworkCoverProps> = ({
         <img
           src={src}
           alt={label}
+          loading="lazy"
+          decoding="async"
           draggable={false}
           className="w-full h-full object-cover transition-transform duration-300 ease-out group-hover/art:scale-[1.03]"
         />
@@ -152,6 +154,8 @@ export const PlaylistMosaic: React.FC<PlaylistMosaicProps> = ({
           key={idx}
           src={c}
           alt=""
+          loading="lazy"
+          decoding="async"
           draggable={false}
           className="w-full h-full object-cover"
         />

@@ -23,6 +23,7 @@ import android.media.MediaCodec;
 import android.media.MediaExtractor;
 import android.media.MediaFormat;
 import android.media.MediaMetadataRetriever;
+import android.media.MediaScannerConnection;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -33,6 +34,7 @@ import android.os.ParcelFileDescriptor;
 import android.provider.MediaStore;
 import android.provider.OpenableColumns;
 import android.util.Base64;
+import android.util.Size;
 import android.view.View;
 import android.view.Window;
 import android.view.WindowInsets;
@@ -88,7 +90,7 @@ import java.util.zip.ZipInputStream;
 public class MainActivity extends Activity {
 
     private static final String APP_HOST = "goatex.local";
-    private static final String APP_VERSION = "3.1.1";
+    private static final String APP_VERSION = "3.2.0";
     private static final String OTA_MANIFEST_URL =
             "https://github.com/Guerdebaye/goatex-music/releases/download/ota-latest/ota-manifest.json";
     private static final int REQ_AUDIO_PERM = 2001;
@@ -105,7 +107,9 @@ public class MainActivity extends Activity {
     private FrameLayout rootContainer;
     private WebView webView;
     private final ExecutorService executor = Executors.newCachedThreadPool();
+    private final ExecutorService thumbPool = Executors.newFixedThreadPool(4);
     private final ExecutorService dbWriteExecutor = Executors.newSingleThreadExecutor();
+    private final MediaDownloaderEngine downloaderEngine = new MediaDownloaderEngine();
     private final Object dbWriteLock = new Object();
     private volatile String pendingDbJson = null;
     private final Map<String, String> uriToFilePathCache = new ConcurrentHashMap<>();
@@ -113,6 +117,7 @@ public class MainActivity extends Activity {
     private volatile String lastUpdateStatusJson = null;
     private volatile boolean notifPermRequested = false;
     private volatile String lastNotifiedOtaVersion = null;
+    private volatile String pendingDownloadClickJson = null;
 
     private String pendingScanCallbackId = null;
     private String pendingPickCallbackId = null;
@@ -182,10 +187,53 @@ public class MainActivity extends Activity {
         }
         lastUpdateStatusJson = buildUpdateStatusJson("idle", null, null, null, null, null);
 
+        handleLaunchIntent(getIntent(), false);
         webView.loadUrl("https://" + APP_HOST + "/index.html");
 
         // Silent background OTA check 3.5s after launch (never blocks offline usage)
         new Handler(Looper.getMainLooper()).postDelayed(() -> checkForOtaUpdates(true), 3500);
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        handleLaunchIntent(intent, true);
+    }
+
+    private void handleLaunchIntent(Intent intent, boolean dispatchImmediately) {
+        if (intent == null) return;
+        String sec = intent.getStringExtra(DownloadService.EXTRA_OPEN_SECTION);
+        if (!"download".equals(sec)) return;
+        try {
+            JSONObject payload = new JSONObject();
+            String jobId = intent.getStringExtra(DownloadService.EXTRA_JOB_ID);
+            if (jobId == null || jobId.isEmpty()) return;
+            payload.put("jobId", jobId);
+            String trackId = intent.getStringExtra(DownloadService.EXTRA_TRACK_ID);
+            if (trackId != null && !trackId.isEmpty()) payload.put("trackId", trackId);
+            String outPath = intent.getStringExtra(DownloadService.EXTRA_OUTPUT_PATH);
+            if (outPath != null && !outPath.isEmpty()) payload.put("outputPath", outPath);
+            payload.put("isVideo", intent.getBooleanExtra(DownloadService.EXTRA_IS_VIDEO, false));
+
+            String json = payload.toString();
+            intent.removeExtra(DownloadService.EXTRA_OPEN_SECTION);
+            if (dispatchImmediately && webView != null) {
+                pendingDownloadClickJson = json;
+                final String quoted = JSONObject.quote(json);
+                runOnUiThread(() -> {
+                    if (webView != null) {
+                        webView.evaluateJavascript(
+                                "window.__goatexDownloadNotificationClick && window.__goatexDownloadNotificationClick(" + quoted + ");",
+                                null
+                        );
+                    }
+                });
+            } else {
+                pendingDownloadClickJson = json;
+            }
+        } catch (Exception ignored) {
+        }
     }
 
     @Override
@@ -221,6 +269,7 @@ public class MainActivity extends Activity {
             }
         }
         flushPendingDbSync();
+        thumbPool.shutdownNow();
         dbWriteExecutor.shutdownNow();
         executor.shutdownNow();
         if (webView != null) {
@@ -382,6 +431,8 @@ public class MainActivity extends Activity {
                         int idxData = cursor.getColumnIndex(MediaStore.Audio.Media.DATA);
 
                         int count = 0;
+                        List<Map.Entry<Integer, Uri>> coverJobs = new ArrayList<>();
+                        List<JSONObject> audioItems = new ArrayList<>();
                         while (cursor.moveToNext() && count < 1800) {
                             long id = cursor.getLong(idxId);
                             Uri contentUri = ContentUris.withAppendedId(collection, id);
@@ -410,7 +461,6 @@ public class MainActivity extends Activity {
                             }
 
                             String format = detectFormat(displayName, mime);
-                            String coverDataUrl = count < 260 ? extractCoverThumbnail(contentUri, false) : null;
 
                             JSONObject obj = new JSONObject();
                             obj.put("id", sha1Short(uriStr));
@@ -421,16 +471,20 @@ public class MainActivity extends Activity {
                             obj.put("duration", durMs / 1000.0);
                             obj.put("format", format);
                             obj.put("fileSize", size);
-                            if (coverDataUrl != null) obj.put("coverDataUrl", coverDataUrl);
                             obj.put("addedAt", System.currentTimeMillis() - count);
                             obj.put("isFavorite", false);
                             obj.put("playCount", 0);
                             if (realPath != null && realPath.contains("GOATEX Clips")) {
                                 obj.put("isExportedClip", true);
                             }
-                            tracks.put(obj);
+                            if (count < 180) {
+                                coverJobs.add(new java.util.AbstractMap.SimpleEntry<>(audioItems.size(), contentUri));
+                            }
+                            audioItems.add(obj);
                             count++;
                         }
+                        extractCoversParallel(audioItems, coverJobs, false);
+                        for (JSONObject item : audioItems) tracks.put(item);
                     }
                 } catch (Exception ignored) {
                 }
@@ -464,6 +518,8 @@ public class MainActivity extends Activity {
                         int idxData = vCur.getColumnIndex(MediaStore.Video.Media.DATA);
 
                         int vCount = 0;
+                        List<Map.Entry<Integer, Uri>> videoCoverJobs = new ArrayList<>();
+                        List<JSONObject> videoItems = new ArrayList<>();
                         while (vCur.moveToNext() && vCount < 400) {
                             long id = vCur.getLong(idxId);
                             Uri contentUri = ContentUris.withAppendedId(videoCol, id);
@@ -492,7 +548,6 @@ public class MainActivity extends Activity {
                             }
 
                             String format = detectFormat(displayName, mime);
-                            String coverDataUrl = vCount < 100 ? extractCoverThumbnail(contentUri, true) : null;
 
                             JSONObject obj = new JSONObject();
                             obj.put("id", sha1Short(uriStr));
@@ -503,14 +558,18 @@ public class MainActivity extends Activity {
                             obj.put("duration", durMs / 1000.0);
                             obj.put("format", format);
                             obj.put("fileSize", size);
-                            if (coverDataUrl != null) obj.put("coverDataUrl", coverDataUrl);
                             obj.put("addedAt", System.currentTimeMillis() - vCount);
                             obj.put("isFavorite", false);
                             obj.put("isVideo", true);
                             obj.put("playCount", 0);
-                            tracks.put(obj);
+                            if (vCount < 90) {
+                                videoCoverJobs.add(new java.util.AbstractMap.SimpleEntry<>(videoItems.size(), contentUri));
+                            }
+                            videoItems.add(obj);
                             vCount++;
                         }
+                        extractCoversParallel(videoItems, videoCoverJobs, true);
+                        for (JSONObject item : videoItems) tracks.put(item);
                     }
                 } catch (Exception ignored) {
                 }
@@ -518,6 +577,50 @@ public class MainActivity extends Activity {
 
             sendJsCallback(callbackId, tracks.toString());
         });
+    }
+
+    private void extractCoversParallel(
+            List<JSONObject> items,
+            List<Map.Entry<Integer, Uri>> jobs,
+            boolean isVideo
+    ) {
+        if (jobs.isEmpty()) return;
+        List<java.util.concurrent.Future<?>> futures = new ArrayList<>(jobs.size());
+        for (Map.Entry<Integer, Uri> job : jobs) {
+            futures.add(thumbPool.submit(() -> {
+                String dataUrl = extractFastCoverThumbnail(job.getValue(), isVideo);
+                if (dataUrl != null) {
+                    JSONObject obj = items.get(job.getKey());
+                    synchronized (obj) {
+                        try {
+                            obj.put("coverDataUrl", dataUrl);
+                        } catch (Exception ignored) {
+                        }
+                    }
+                }
+            }));
+        }
+        for (java.util.concurrent.Future<?> f : futures) {
+            try {
+                f.get();
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
+    private String extractFastCoverThumbnail(Uri uri, boolean isVideo) {
+        if (Build.VERSION.SDK_INT >= 29) {
+            try {
+                Bitmap thumb = getContentResolver().loadThumbnail(uri, new Size(220, 220), null);
+                if (thumb != null) {
+                    String dataUrl = compressBitmapToDataUrl(thumb);
+                    thumb.recycle();
+                    if (dataUrl != null) return dataUrl;
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        return extractCoverThumbnail(uri, isVideo);
     }
 
     private JSONObject inspectUriToTrackJson(Uri uri, boolean isExportedClip) {
@@ -1090,6 +1193,318 @@ public class MainActivity extends Activity {
                 });
             });
         }
+
+        @JavascriptInterface
+        public String getDownloaderStatus() {
+            try {
+                JSONObject o = new JSONObject();
+                o.put("supported", true);
+                o.put("engineReady", true);
+                o.put("engineVersion", "Android Natif");
+                o.put("defaultDownloadDir", "Download/GOATEX Téléchargements");
+                o.put("detail", "Moteur natif Android (YouTube, TikTok, Facebook) prêt");
+                return o.toString();
+            } catch (Exception e) {
+                return "{\"supported\":true,\"engineReady\":true,\"defaultDownloadDir\":\"Download/GOATEX Téléchargements\"}";
+            }
+        }
+
+        @JavascriptInterface
+        public void inspectMediaUrl(final String url, final String callbackId) {
+            executor.execute(() -> {
+                JSONObject res = downloaderEngine.inspectUrl(url);
+                sendJsCallback(callbackId, res.toString());
+            });
+        }
+
+        @JavascriptInterface
+        public void startMediaDownload(final String optionsJson, final String callbackId) {
+            if (Build.VERSION.SDK_INT >= 33 && !notifPermRequested) {
+                if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                    notifPermRequested = true;
+                    runOnUiThread(() -> requestPermissions(
+                            new String[]{Manifest.permission.POST_NOTIFICATIONS},
+                            REQ_NOTIF_PERM
+                    ));
+                }
+            }
+            executor.execute(() -> {
+                String jobId = "dl";
+                String url = "";
+                String mode = "video";
+                String videoQuality = "1080";
+                String audioFormat = "m4a";
+                String titleHint = "";
+                try {
+                    JSONObject opts = new JSONObject(optionsJson);
+                    jobId = opts.optString("jobId", jobId);
+                    url = opts.optString("url", "");
+                    mode = opts.optString("mode", "video");
+                    videoQuality = opts.optString("videoQuality", "1080");
+                    audioFormat = opts.optString("audioFormat", "m4a");
+                    titleHint = opts.optString("title", "");
+                } catch (Exception ignored) {
+                }
+
+                final String finalJobId = jobId;
+                final String finalTitle = titleHint.isEmpty() ? "Téléchargement GOATEX" : titleHint;
+                final boolean isVideoMode = "video".equalsIgnoreCase(mode);
+
+                emitDownloadServiceProgress(finalJobId, finalTitle, 2, "Connexion au flux média…");
+                emitDownloadProgressEvent(finalJobId, "preparing", 2, null, null, "Connexion au flux média…", null, null, null);
+
+                MediaDownloaderEngine.DownloadOutcome outcome = downloaderEngine.executeDownload(
+                        finalJobId,
+                        url,
+                        mode,
+                        videoQuality,
+                        audioFormat,
+                        titleHint,
+                        getCacheDir(),
+                        executor,
+                        (status, pct, speed, eta, detail) -> {
+                            emitDownloadServiceProgress(finalJobId, finalTitle, pct, detail);
+                            emitDownloadProgressEvent(finalJobId, status, pct, speed, eta, detail, null, null, null);
+                        }
+                );
+
+                if (outcome.canceled) {
+                    stopDownloadServiceJob(finalJobId);
+                    String evJson = emitDownloadProgressEvent(
+                            finalJobId, "canceled", 0, null, null, "Téléchargement annulé.", null, null, null
+                    );
+                    sendJsCallback(callbackId, evJson);
+                    return;
+                }
+
+                if (!outcome.success || outcome.tempMediaFile == null || !outcome.tempMediaFile.exists()) {
+                    stopDownloadServiceJob(finalJobId);
+                    String errMsg = outcome.error != null ? outcome.error : "Téléchargement échoué.";
+                    String evJson = emitDownloadProgressEvent(
+                            finalJobId, "error", 0, null, null, errMsg, null, null, errMsg
+                    );
+                    sendJsCallback(callbackId, evJson);
+                    return;
+                }
+
+                try {
+                    String mediaTitle = outcome.title != null && !outcome.title.isEmpty() ? outcome.title : finalTitle;
+                    Uri savedUri = saveTempDownloadToPublicStorage(
+                            outcome.tempMediaFile,
+                            mediaTitle,
+                            outcome.ext,
+                            outcome.mimeType,
+                            isVideoMode
+                    );
+                    outcome.tempMediaFile.delete();
+
+                    JSONObject track = inspectUriToTrackJson(savedUri, false);
+                    if (track != null) {
+                        track.put("title", mediaTitle);
+                        if (outcome.uploader != null && !outcome.uploader.isEmpty()) {
+                            track.put("artist", outcome.uploader);
+                        }
+                        track.put(
+                                "album",
+                                isVideoMode ? "Vidéos Téléchargées — GOATEX" : "Musiques Téléchargées — GOATEX"
+                        );
+                        if (isVideoMode) track.put("isVideo", true);
+                    }
+                    String trackId = track != null ? track.optString("id", "") : "";
+                    String outUriStr = savedUri.toString();
+
+                    notifyDownloadServiceComplete(finalJobId, mediaTitle, trackId, outUriStr, isVideoMode);
+                    String evJson = emitDownloadProgressEvent(
+                            finalJobId,
+                            "done",
+                            100,
+                            null,
+                            null,
+                            "Ajouté à la bibliothèque GOATEX MUSIC",
+                            outUriStr,
+                            track,
+                            null
+                    );
+                    sendJsCallback(callbackId, evJson);
+                } catch (Exception e) {
+                    if (outcome.tempMediaFile != null && outcome.tempMediaFile.exists()) {
+                        outcome.tempMediaFile.delete();
+                    }
+                    stopDownloadServiceJob(finalJobId);
+                    String err = e.getMessage() != null ? e.getMessage() : "Sauvegarde Android échouée.";
+                    String evJson = emitDownloadProgressEvent(
+                            finalJobId, "error", 0, null, null, err, null, null, err
+                    );
+                    sendJsCallback(callbackId, evJson);
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public boolean cancelMediaDownload(String jobId) {
+            downloaderEngine.cancelJob(jobId);
+            return true;
+        }
+
+        @JavascriptInterface
+        public boolean openDownloadedFile(String filePath) {
+            if (filePath == null || filePath.isEmpty()) return false;
+            try {
+                Uri uri = filePath.startsWith("content://") || filePath.startsWith("file://")
+                        ? Uri.parse(filePath)
+                        : Uri.fromFile(new File(filePath));
+                Intent view = new Intent(Intent.ACTION_VIEW);
+                view.setDataAndType(uri, guessAudioMime(filePath, getContentResolver()));
+                view.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(view);
+                return true;
+            } catch (Exception e) {
+                return false;
+            }
+        }
+
+        @JavascriptInterface
+        public String consumePendingDownloadClick() {
+            String p = pendingDownloadClickJson;
+            pendingDownloadClickJson = null;
+            return p != null ? p : "";
+        }
+    }
+
+    private void emitDownloadServiceProgress(String jobId, String title, int pct, String detail) {
+        try {
+            Intent svc = new Intent(MainActivity.this, DownloadService.class);
+            svc.setAction(DownloadService.ACTION_START_OR_PROGRESS);
+            svc.putExtra(DownloadService.EXTRA_JOB_ID, jobId);
+            svc.putExtra(DownloadService.EXTRA_TITLE, title);
+            svc.putExtra(DownloadService.EXTRA_PERCENT, pct);
+            svc.putExtra(DownloadService.EXTRA_DETAIL, detail != null ? detail : "Téléchargement…");
+            startForegroundService(svc);
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void notifyDownloadServiceComplete(
+            String jobId,
+            String title,
+            String trackId,
+            String outputPath,
+            boolean isVideo
+    ) {
+        try {
+            Intent svc = new Intent(MainActivity.this, DownloadService.class);
+            svc.setAction(DownloadService.ACTION_COMPLETE);
+            svc.putExtra(DownloadService.EXTRA_JOB_ID, jobId);
+            svc.putExtra(DownloadService.EXTRA_TITLE, title);
+            svc.putExtra(DownloadService.EXTRA_TRACK_ID, trackId);
+            svc.putExtra(DownloadService.EXTRA_OUTPUT_PATH, outputPath);
+            svc.putExtra(DownloadService.EXTRA_IS_VIDEO, isVideo);
+            startService(svc);
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void stopDownloadServiceJob(String jobId) {
+        try {
+            Intent svc = new Intent(MainActivity.this, DownloadService.class);
+            svc.setAction(DownloadService.ACTION_FINISH_JOB);
+            svc.putExtra(DownloadService.EXTRA_JOB_ID, jobId);
+            startService(svc);
+        } catch (Exception ignored) {
+        }
+    }
+
+    private String emitDownloadProgressEvent(
+            String jobId,
+            String status,
+            int percent,
+            String speed,
+            String eta,
+            String detail,
+            String outputPath,
+            JSONObject track,
+            String error
+    ) {
+        try {
+            JSONObject ev = new JSONObject();
+            ev.put("jobId", jobId);
+            ev.put("status", status);
+            ev.put("percent", percent);
+            if (speed != null) ev.put("speed", speed);
+            if (eta != null) ev.put("eta", eta);
+            if (detail != null) ev.put("detail", detail);
+            if (outputPath != null) ev.put("outputPath", outputPath);
+            if (track != null) ev.put("track", track);
+            if (error != null) ev.put("error", error);
+            final String json = ev.toString();
+            final String quoted = JSONObject.quote(json);
+            runOnUiThread(() -> {
+                if (webView != null) {
+                    webView.evaluateJavascript(
+                            "window.__goatexDownloadProgress && window.__goatexDownloadProgress(" + quoted + ");",
+                            null
+                    );
+                }
+            });
+            return json;
+        } catch (Exception e) {
+            return "{}";
+        }
+    }
+
+    private Uri saveTempDownloadToPublicStorage(
+            File srcFile,
+            String title,
+            String ext,
+            String mimeType,
+            boolean isVideo
+    ) throws IOException {
+        String safeBase = sanitizeFileName(title);
+        if (safeBase.length() > 75) safeBase = safeBase.substring(0, 75).trim();
+        String safeExt = (ext != null && !ext.isEmpty()) ? ext : (isVideo ? "mp4" : "m4a");
+        String displayName = safeBase + "_" + (System.currentTimeMillis() % 100000) + "." + safeExt;
+
+        if (Build.VERSION.SDK_INT >= 29) {
+            ContentValues cv = new ContentValues();
+            cv.put(MediaStore.Downloads.DISPLAY_NAME, displayName);
+            cv.put(MediaStore.Downloads.TITLE, title);
+            cv.put(MediaStore.Downloads.MIME_TYPE, mimeType != null ? mimeType : (isVideo ? "video/mp4" : "audio/mp4"));
+            cv.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/GOATEX Téléchargements");
+            cv.put(MediaStore.Downloads.IS_PENDING, 1);
+
+            ContentResolver cr = getContentResolver();
+            Uri savedUri = cr.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv);
+            if (savedUri == null) throw new IOException("Impossible d'enregistrer dans Download/GOATEX Téléchargements");
+            try (InputStream is = new FileInputStream(srcFile);
+                 OutputStream os = cr.openOutputStream(savedUri)) {
+                if (os == null) throw new IOException("Flux de sortie MediaStore nul");
+                byte[] buf = new byte[32768];
+                int n;
+                while ((n = is.read(buf)) > 0) os.write(buf, 0, n);
+            }
+            cv.clear();
+            cv.put(MediaStore.Downloads.IS_PENDING, 0);
+            cr.update(savedUri, cv, null, null);
+            return savedUri;
+        }
+
+        File pubDir = new File(
+                Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+                "GOATEX Téléchargements"
+        );
+        if (!pubDir.exists() && !pubDir.mkdirs()) {
+            pubDir = new File(getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "GOATEX Téléchargements");
+            if (!pubDir.exists()) pubDir.mkdirs();
+        }
+        File outFile = new File(pubDir, displayName);
+        try (InputStream is = new FileInputStream(srcFile);
+             FileOutputStream fos = new FileOutputStream(outFile)) {
+            byte[] buf = new byte[32768];
+            int n;
+            while ((n = is.read(buf)) > 0) fos.write(buf, 0, n);
+        }
+        MediaScannerConnection.scanFile(this, new String[]{outFile.getAbsolutePath()}, null, null);
+        return Uri.fromFile(outFile);
     }
 
     // ==================== NATIVE OTA LIVE UPDATER (100% OFFLINE-SAFE) ====================

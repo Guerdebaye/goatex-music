@@ -9,11 +9,18 @@ import {
   updateMediaSessionMetadata,
 } from '../platform/bridge';
 import type {
+  DownloadAudioFormat,
+  DownloadMode,
+  DownloadNotificationPayload,
+  DownloadProgressEvent,
+  DownloadRecord,
+  DownloaderStatus,
   GhostClip,
   InterfaceMode,
   LibraryTab,
   LoopConfig,
   LyricsData,
+  MediaInspectResult,
   NavEntry,
   NavSection,
   PersistedData,
@@ -107,6 +114,18 @@ interface StudioState {
   // Notifications & Auto-Update
   toasts: ToastMessage[];
   updateStatus: UpdateStatus;
+
+  // Persistent ClipGrab Downloader & History
+  downloaderStatus: DownloaderStatus | null;
+  downloadUrlInput: string;
+  downloadInspecting: boolean;
+  downloadInspectResult: MediaInspectResult | null;
+  downloadMode: DownloadMode;
+  downloadVideoQuality: string;
+  downloadAudioFormat: DownloadAudioFormat;
+  downloadDir: string;
+  downloadHistory: DownloadRecord[];
+  highlightedDownloadId: string | null;
 
   // Actions
   init: () => Promise<void>;
@@ -209,6 +228,23 @@ interface StudioState {
   setExportModalOpen: (open: boolean) => void;
   setShortcutsModalOpen: (open: boolean) => void;
   setCaptureLookbackSec: (sec: number) => void;
+
+  // Downloader Controls (persisted across tab switches & restarts)
+  setDownloadUrlInput: (url: string) => void;
+  setDownloadMode: (mode: DownloadMode) => void;
+  setDownloadVideoQuality: (q: string) => void;
+  setDownloadAudioFormat: (fmt: DownloadAudioFormat) => void;
+  chooseDownloadDir: () => Promise<void>;
+  inspectDownloadUrl: (explicitUrl?: string) => Promise<void>;
+  startDownload: () => Promise<void>;
+  redownloadRecord: (rec: DownloadRecord) => void;
+  cancelDownload: (jobId: string) => Promise<void>;
+  removeDownloadRecord: (jobId: string) => void;
+  clearCompletedDownloads: () => void;
+  updateDownloaderEngine: () => Promise<void>;
+  openDownloadedItem: (rec: DownloadRecord) => Promise<void>;
+  handleDownloadNotificationClick: (payload: DownloadNotificationPayload) => void;
+  clearHighlightedDownload: () => void;
 }
 
 const waveformCache = new Map<string, WaveformData>();
@@ -243,6 +279,14 @@ function flushPersistNow(get: () => StudioState): void {
     recentTrackIds: s.recentTrackIds.slice(0, 30),
     totalListenSeconds: s.totalListenSeconds,
     userName: s.userName,
+    downloadHistory: s.downloadHistory.slice(0, 200).map((d) => ({
+      ...d,
+      // Avoid storing duplicate base64 cover when the track itself already carries coverDataUrl
+      thumbnailDataUrl:
+        d.trackId && s.tracks.some((t) => t.id === d.trackId && t.coverDataUrl)
+          ? undefined
+          : d.thumbnailDataUrl,
+    })),
   };
   void getPlatform().saveData(payload);
 }
@@ -353,6 +397,17 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   toasts: [],
   updateStatus: DEFAULT_UPDATE_STATUS,
 
+  downloaderStatus: null,
+  downloadUrlInput: '',
+  downloadInspecting: false,
+  downloadInspectResult: null,
+  downloadMode: 'video',
+  downloadVideoQuality: '1080',
+  downloadAudioFormat: typeof window !== 'undefined' && Boolean(window.GoatexAndroid) ? 'm4a' : 'mp3',
+  downloadDir: '',
+  downloadHistory: [],
+  highlightedDownloadId: null,
+
   init: async () => {
     if (get().initialized) return;
 
@@ -456,6 +511,32 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       .then((status) => set({ updateStatus: status }))
       .catch(() => {});
 
+    // Global downloader listeners (stay alive across tab switches & playback)
+    const plat = getPlatform();
+    plat.onDownloaderStatus((st) => {
+      set((s) => ({
+        downloaderStatus: st,
+        downloadDir: s.downloadDir || st.defaultDownloadDir || '',
+      }));
+    });
+    void plat
+      .getDownloaderStatus()
+      .then((st) =>
+        set((s) => ({
+          downloaderStatus: st,
+          downloadDir: s.downloadDir || st.defaultDownloadDir || '',
+        }))
+      )
+      .catch(() => {});
+
+    plat.onDownloadProgress((ev) => {
+      applyDownloadProgressEvent(ev, get, set);
+    });
+
+    plat.onDownloadNotificationClick((payload) => {
+      get().handleDownloadNotificationClick(payload);
+    });
+
     // Automatically check for new updates when network reconnects or periodically while app stays open
     if (!updateCheckInterval) {
       window.addEventListener('online', () => {
@@ -477,6 +558,19 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     audioEngine.setVolume(data.volume ?? 0.85, false);
     audioEngine.applySoundMode(activeMode, false);
 
+    const restoredHistory: DownloadRecord[] = Array.isArray(data.downloadHistory)
+      ? data.downloadHistory.map((d) =>
+          d.status === 'preparing' || d.status === 'downloading' || d.status === 'processing'
+            ? {
+                ...d,
+                status: 'canceled',
+                percent: 0,
+                detail: 'Interrompu lors de la fermeture précédente',
+              }
+            : d
+        )
+      : [];
+
     set({
       initialized: true,
       tracks: data.tracks || [],
@@ -494,6 +588,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       recentTrackIds: data.recentTrackIds || [],
       totalListenSeconds: data.totalListenSeconds || 0,
       userName: data.userName || 'Auditeur GOATEX',
+      downloadHistory: restoredHistory,
     });
 
     if (data.lastTrackId && data.tracks?.some((t) => t.id === data.lastTrackId)) {
@@ -512,7 +607,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     if (saveDebounceTimer) clearTimeout(saveDebounceTimer);
     saveDebounceTimer = setTimeout(() => {
       flushPersistNow(get);
-    }, 350);
+    }, 1100);
   },
 
   addToast: (toast) => {
@@ -1344,6 +1439,163 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     set({ captureLookbackSec: clamp(sec, 5, 60) });
     get().persist();
   },
+
+  // Downloader Actions
+  setDownloadUrlInput: (url) => set({ downloadUrlInput: url }),
+  setDownloadMode: (mode) => set({ downloadMode: mode }),
+  setDownloadVideoQuality: (q) => set({ downloadVideoQuality: q }),
+  setDownloadAudioFormat: (fmt) => set({ downloadAudioFormat: fmt }),
+
+  chooseDownloadDir: async () => {
+    const dir = await getPlatform().chooseDownloadDir();
+    if (dir) set({ downloadDir: dir });
+  },
+
+  inspectDownloadUrl: async (explicitUrl?: string) => {
+    const s = get();
+    const cleaned = (explicitUrl ?? s.downloadUrlInput).trim();
+    if (!cleaned || s.downloadInspecting) return;
+    set({ downloadInspecting: true, downloadInspectResult: null });
+    const res = await getPlatform().inspectMediaUrl(cleaned);
+    let nextQuality = get().downloadVideoQuality;
+    if (res.success && res.videoHeights && res.videoHeights.length > 0) {
+      nextQuality = res.videoHeights.includes(1080)
+        ? '1080'
+        : String(res.videoHeights[0]);
+    }
+    set({
+      downloadInspecting: false,
+      downloadInspectResult: res,
+      downloadVideoQuality: nextQuality,
+    });
+  },
+
+  startDownload: async () => {
+    const s = get();
+    const inspect = s.downloadInspectResult;
+    if (!inspect?.success) return;
+
+    const jobId = `dl_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const badge =
+      s.downloadMode === 'video'
+        ? s.downloadVideoQuality === 'best'
+          ? 'MP4 Max'
+          : `MP4 ${s.downloadVideoQuality}p`
+        : s.downloadAudioFormat.toUpperCase();
+
+    const newRecord: DownloadRecord = {
+      jobId,
+      url: inspect.url,
+      title: inspect.title || 'Téléchargement GOATEX',
+      uploader: inspect.uploader,
+      extractor: inspect.extractor,
+      mode: s.downloadMode,
+      badge,
+      status: 'preparing',
+      percent: 1,
+      detail: 'Démarrage du téléchargement…',
+      duration: inspect.duration,
+      thumbnailDataUrl: inspect.thumbnailDataUrl,
+      createdAt: Date.now(),
+    };
+
+    set((st) => ({
+      downloadHistory: [newRecord, ...st.downloadHistory].slice(0, 200),
+    }));
+    get().persist();
+
+    const res = await getPlatform().startMediaDownload({
+      jobId,
+      url: inspect.url,
+      mode: s.downloadMode,
+      videoQuality: s.downloadVideoQuality,
+      audioFormat: s.downloadAudioFormat,
+      outputDir: s.downloadDir || undefined,
+      title: inspect.title,
+      thumbnailDataUrl: inspect.thumbnailDataUrl,
+      badge,
+    });
+    applyDownloadProgressEvent(res, get, set);
+  },
+
+  redownloadRecord: (rec) => {
+    set({
+      downloadUrlInput: rec.url,
+      downloadMode: rec.mode,
+    });
+    void get().inspectDownloadUrl(rec.url);
+  },
+
+  cancelDownload: async (jobId) => {
+    await getPlatform().cancelMediaDownload(jobId);
+  },
+
+  removeDownloadRecord: (jobId) => {
+    set((s) => ({
+      downloadHistory: s.downloadHistory.filter((d) => d.jobId !== jobId),
+    }));
+    get().persist();
+  },
+
+  clearCompletedDownloads: () => {
+    set((s) => ({
+      downloadHistory: s.downloadHistory.filter(
+        (d) => d.status === 'preparing' || d.status === 'downloading' || d.status === 'processing'
+      ),
+    }));
+    get().persist();
+  },
+
+  updateDownloaderEngine: async () => {
+    await getPlatform().updateDownloaderEngine();
+  },
+
+  openDownloadedItem: async (rec) => {
+    const s = get();
+    const track =
+      (rec.trackId ? s.tracks.find((t) => t.id === rec.trackId) : undefined) ||
+      (rec.outputPath ? s.tracks.find((t) => t.filePath === rec.outputPath) : undefined);
+
+    if (track) {
+      await s.playTrack(track.id);
+      if (track.isVideo || rec.mode === 'video') {
+        s.setStageOpen(true);
+      }
+      return;
+    }
+
+    if (rec.outputPath) {
+      await getPlatform().revealInFolder(rec.outputPath);
+    }
+  },
+
+  handleDownloadNotificationClick: (payload) => {
+    const s = get();
+    if (s.interfaceMode === 'capsule') {
+      void s.setInterfaceMode('studio');
+    }
+    set({
+      mobileDrawerOpen: false,
+      exportModalOpen: false,
+      shortcutsModalOpen: false,
+      highlightedDownloadId: payload.jobId,
+    });
+    s.navigate('download');
+
+    const rec = s.downloadHistory.find(
+      (d) => d.jobId === payload.jobId || (payload.trackId && d.trackId === payload.trackId)
+    );
+    const trackId = payload.trackId || rec?.trackId;
+    if (trackId && s.tracks.some((t) => t.id === trackId)) {
+      void s.playTrack(trackId).then(() => {
+        if (payload.isVideo || rec?.mode === 'video') {
+          set({ stageOpen: true });
+        }
+      });
+    }
+  },
+
+  clearHighlightedDownload: () => set({ highlightedDownloadId: null }),
 }));
 
 async function syncTrackAssets(
@@ -1417,10 +1669,83 @@ async function syncTrackAssets(
   }
 }
 
+const notifiedDoneJobs = new Set<string>();
+
+function applyDownloadProgressEvent(
+  ev: DownloadProgressEvent,
+  get: () => StudioState,
+  set: (fn: (s: StudioState) => Partial<StudioState>) => void
+): void {
+  const existing = get().downloadHistory.find((d) => d.jobId === ev.jobId);
+  const prevStatus = existing?.status;
+  const terminal = ev.status === 'done' || ev.status === 'error' || ev.status === 'canceled';
+
+  set((s) => ({
+    downloadHistory: s.downloadHistory.map((d) =>
+      d.jobId === ev.jobId
+        ? {
+            ...d,
+            status: ev.status,
+            percent: ev.percent,
+            speed: ev.speed ?? d.speed,
+            eta: ev.eta ?? d.eta,
+            detail: ev.detail ?? d.detail,
+            outputPath: ev.outputPath ?? d.outputPath,
+            trackId: ev.track?.id ?? d.trackId,
+            title: ev.track?.title || d.title,
+            fileSize: ev.track?.fileSize ?? d.fileSize,
+            duration: ev.track?.duration ?? d.duration,
+            thumbnailDataUrl: ev.track?.coverDataUrl || d.thumbnailDataUrl,
+            badge: d.mode === 'audio' && ev.track?.format ? ev.track.format : d.badge,
+            error: ev.error,
+            completedAt: terminal ? d.completedAt || Date.now() : d.completedAt,
+          }
+        : d
+    ),
+  }));
+
+  if (ev.status === 'done' && prevStatus !== 'done' && !notifiedDoneJobs.has(ev.jobId)) {
+    notifiedDoneJobs.add(ev.jobId);
+    if (ev.track) {
+      mergeImportedTracks([ev.track], get, set, { autoPlayIfEmpty: false, silentToast: true });
+    } else {
+      get().persist();
+    }
+
+    const updatedRec = get().downloadHistory.find((d) => d.jobId === ev.jobId);
+    const title = ev.track?.title || updatedRec?.title || 'Média téléchargé';
+    get().addToast({
+      title: `Téléchargement terminé : ${title}`,
+      detail: 'Clique pour voir et lire directement dans GOATEX MUSIC.',
+      tone: 'success',
+      actionLabel: 'Voir',
+      onAction: () => {
+        get().handleDownloadNotificationClick({
+          jobId: ev.jobId,
+          trackId: ev.track?.id || updatedRec?.trackId,
+          outputPath: ev.outputPath || updatedRec?.outputPath,
+          isVideo: Boolean(ev.track?.isVideo || updatedRec?.mode === 'video'),
+        });
+      },
+    });
+  } else if (ev.status === 'error' && prevStatus !== 'error' && !notifiedDoneJobs.has(ev.jobId)) {
+    notifiedDoneJobs.add(ev.jobId);
+    get().persist();
+    get().addToast({
+      title: 'Échec du téléchargement',
+      detail: ev.error || 'Vérifie ta connexion ou essaie un autre format.',
+      tone: 'warning',
+    });
+  } else if (ev.status === 'canceled' && prevStatus !== 'canceled') {
+    get().persist();
+  }
+}
+
 function mergeImportedTracks(
   imported: Track[],
   get: () => StudioState,
-  set: (fn: (s: StudioState) => Partial<StudioState>) => void
+  set: (fn: (s: StudioState) => Partial<StudioState>) => void,
+  opts: { autoPlayIfEmpty?: boolean; silentToast?: boolean } = {}
 ): void {
   const existingMap = new Map(get().tracks.map((t) => [t.id, t]));
   let addedCount = 0;
@@ -1434,15 +1759,17 @@ function mergeImportedTracks(
   set(() => ({ tracks: merged }));
   get().persist();
 
-  get().addToast({
-    title:
-      addedCount > 0
-        ? `${addedCount} morceau${addedCount > 1 ? 'x' : ''} importé${addedCount > 1 ? 's' : ''}`
-        : 'Fichiers déjà présents dans GOATEX MUSIC',
-    tone: addedCount > 0 ? 'success' : 'info',
-  });
+  if (!opts.silentToast) {
+    get().addToast({
+      title:
+        addedCount > 0
+          ? `${addedCount} morceau${addedCount > 1 ? 'x' : ''} importé${addedCount > 1 ? 's' : ''}`
+          : 'Fichiers déjà présents dans GOATEX MUSIC',
+      tone: addedCount > 0 ? 'success' : 'info',
+    });
+  }
 
-  if (!get().currentTrackId && imported.length > 0) {
+  if (opts.autoPlayIfEmpty !== false && !get().currentTrackId && imported.length > 0) {
     void get().playTrack(imported[0].id);
   }
 }

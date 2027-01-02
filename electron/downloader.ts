@@ -1,8 +1,10 @@
-import { app, BrowserWindow, dialog, ipcMain } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, Notification } from 'electron';
 import { spawn, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import type {
+  DownloadAudioFormat,
   DownloadMediaOptions,
   DownloadProgressEvent,
   DownloaderStatus,
@@ -19,15 +21,44 @@ const ALLOWED_YTDLP_HOSTS = [
   'https://release-assets.githubusercontent.com/',
 ];
 
+const IOS_INNERTUBE_UA =
+  'com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X)';
+const DESKTOP_CHROME_UA =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
+
 export interface DownloaderDeps {
   getMainWindow: () => BrowserWindow | null;
   getFfmpegPath: () => string;
   parseMediaTrack: (filePath: string, extra?: Partial<Track>) => Promise<Track | null>;
   compressCoverBuffer: (raw: Buffer) => string | undefined;
+  getAppIcon?: () => Electron.NativeImage | string | undefined;
 }
 
-const activeJobs = new Map<string, ChildProcess>();
+interface ActiveJobController {
+  cancel: () => void;
+}
+
+interface FastMediaStreams {
+  expiresAt: number;
+  canonicalUrl: string;
+  title: string;
+  uploader: string;
+  extractor: string;
+  duration: number;
+  thumbnailUrl?: string;
+  directVideoByHeight?: Map<number, string>;
+  directBestVideoUrl?: string;
+  directAudioUrl?: string;
+  adaptiveAudioUrl?: string;
+  requestHeaders?: Record<string, string>;
+}
+
+const activeJobs = new Map<string, ActiveJobController>();
+const inspectCache = new Map<string, { expiresAt: number; result: MediaInspectResult }>();
+const fastStreamsCache = new Map<string, FastMediaStreams>();
 let engineInstallPromise: Promise<DownloaderStatus> | null = null;
+let cachedYtDlpVersion: string | undefined;
+let versionFetchInFlight: Promise<string | undefined> | null = null;
 
 export function getDefaultDownloadDir(): string {
   const dir = path.join(app.getPath('downloads'), 'GOATEX Téléchargements');
@@ -77,13 +108,18 @@ function isYtDlpInstalled(): boolean {
   }
 }
 
-function runYtDlpCommand(args: string[], timeoutMs = 60000): Promise<{ code: number; stdout: string; stderr: string }> {
+function runProcess(
+  exe: string,
+  args: string[],
+  timeoutMs = 120000,
+  env?: NodeJS.ProcessEnv
+): Promise<{ code: number; stdout: string; stderr: string }> {
   return new Promise((resolve) => {
     try {
-      const proc = spawn(getYtDlpPath(), args, {
+      const proc = spawn(exe, args, {
         windowsHide: true,
         shell: false,
-        env: getYtDlpEnv(),
+        env,
       });
       let stdout = '';
       let stderr = '';
@@ -116,6 +152,10 @@ function runYtDlpCommand(args: string[], timeoutMs = 60000): Promise<{ code: num
   });
 }
 
+function runYtDlpCommand(args: string[], timeoutMs = 120000) {
+  return runProcess(getYtDlpPath(), args, timeoutMs, getYtDlpEnv());
+}
+
 function emitStatus(getMainWindow: () => BrowserWindow | null, st: DownloaderStatus): DownloaderStatus {
   const win = getMainWindow();
   if (win && !win.isDestroyed()) {
@@ -132,19 +172,42 @@ function emitProgress(getMainWindow: () => BrowserWindow | null, ev: DownloadPro
   return ev;
 }
 
-async function fetchYtDlpVersion(): Promise<string | undefined> {
-  if (!isYtDlpInstalled()) return undefined;
-  const res = await runYtDlpCommand(['--version'], 6000);
-  return res.code === 0 ? res.stdout.trim().split(/\r?\n/)[0] : undefined;
+async function fetchYtDlpVersion(forceRefresh = false): Promise<string | undefined> {
+  if (!isYtDlpInstalled()) {
+    cachedYtDlpVersion = undefined;
+    return undefined;
+  }
+  if (!forceRefresh && cachedYtDlpVersion) {
+    return cachedYtDlpVersion;
+  }
+  if (versionFetchInFlight) return versionFetchInFlight;
+
+  versionFetchInFlight = runYtDlpCommand(['--version'], 12000)
+    .then((res) => {
+      if (res.code === 0) {
+        const ver = res.stdout.trim().split(/\r?\n/)[0];
+        if (ver) cachedYtDlpVersion = ver;
+        return ver || cachedYtDlpVersion;
+      }
+      return cachedYtDlpVersion;
+    })
+    .finally(() => {
+      versionFetchInFlight = null;
+    });
+
+  return versionFetchInFlight;
 }
 
 export async function getDownloaderStatus(): Promise<DownloaderStatus> {
   const ready = isYtDlpInstalled();
-  const ver = ready ? await fetchYtDlpVersion() : undefined;
+  // Never block UI/inspect for 8s waiting on PyInstaller --version unpack; warm cache lazily
+  if (ready && !cachedYtDlpVersion && !versionFetchInFlight) {
+    void fetchYtDlpVersion(false);
+  }
   return {
     supported: process.platform === 'win32',
     engineReady: ready,
-    engineVersion: ver,
+    engineVersion: cachedYtDlpVersion || (ready ? 'Hybride rapide + yt-dlp' : undefined),
     defaultDownloadDir: getDefaultDownloadDir(),
   };
 }
@@ -223,7 +286,7 @@ export async function ensureYtDlpEngine(
       fs.writeFileSync(tmpPath, buf);
       fs.renameSync(tmpPath, exePath);
 
-      const ver = await fetchYtDlpVersion();
+      const ver = await fetchYtDlpVersion(true);
       return emitStatus(getMainWindow, {
         supported: true,
         engineReady: true,
@@ -259,7 +322,6 @@ function isValidHttpUrl(raw: string): string | null {
   try {
     const trimmed = raw.trim();
     if (!trimmed) return null;
-    // Extract URL if user pasted share text from TikTok/Facebook/YouTube mobile
     const urlMatch = trimmed.match(/https?:\/\/[^\s"'<>]+/i);
     const candidate = urlMatch
       ? urlMatch[0]
@@ -274,6 +336,49 @@ function isValidHttpUrl(raw: string): string | null {
   }
 }
 
+function normalizeHeightBucket(rawH: number): number | null {
+  if (!Number.isFinite(rawH) || rawH < 240) return null;
+  if (rawH >= 2000) return 2160;
+  if (rawH >= 1400) return 1440;
+  if (rawH >= 1000) return 1080;
+  if (rawH >= 680) return 720;
+  if (rawH >= 460) return 480;
+  if (rawH >= 320) return 360;
+  return null;
+}
+
+function extractYouTubeId(urlStr: string): string | null {
+  const m = urlStr.match(
+    /(?:youtu\.be\/|youtube\.com\/(?:watch\?.*v=|shorts\/|embed\/|live\/)|music\.youtube\.com\/watch\?.*v=)([A-Za-z0-9_-]{11})/i
+  );
+  return m ? m[1] : null;
+}
+
+function sanitizeFileName(name: string): string {
+  return name.replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').replace(/\s+/g, ' ').trim().slice(0, 110) || 'goatex-media';
+}
+
+function decodeHtmlEntities(str: string): string {
+  return str
+    .replace(/&#x([0-9a-f]+);/gi, (_m, hex) => String.fromCodePoint(parseInt(hex, 16)))
+    .replace(/&#(\d+);/g, (_m, dec) => String.fromCodePoint(parseInt(dec, 10)))
+    .replace(/&amp;/g, '&')
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&nbsp;/g, ' ');
+}
+
+function unescapeJsonUrl(raw: string): string {
+  return raw
+    .replace(/\\\//g, '/')
+    .replace(/\\u0025/gi, '%')
+    .replace(/\\u0026/gi, '&')
+    .replace(/\\u003d/gi, '=')
+    .replace(/&amp;/g, '&');
+}
+
 async function fetchThumbnailDataUrl(
   thumbUrl: string | undefined,
   compressCoverBuffer: (raw: Buffer) => string | undefined
@@ -282,7 +387,7 @@ async function fetchThumbnailDataUrl(
     return undefined;
   }
   try {
-    const res = await fetch(thumbUrl, { signal: AbortSignal.timeout(8000) });
+    const res = await fetch(thumbUrl, { signal: AbortSignal.timeout(4500) });
     if (!res.ok) return undefined;
     const arr = new Uint8Array(await res.arrayBuffer());
     if (arr.byteLength === 0 || arr.byteLength > 4_000_000) return undefined;
@@ -296,6 +401,495 @@ async function fetchThumbnailDataUrl(
     return undefined;
   } catch {
     return undefined;
+  }
+}
+
+async function fastInspectYouTube(url: string): Promise<{ result: MediaInspectResult; streams?: FastMediaStreams } | null> {
+  const videoId = extractYouTubeId(url);
+  if (!videoId) return null;
+
+  try {
+    const res = await fetch('https://www.youtube.com/youtubei/v1/player?prettyPrint=false', {
+      method: 'POST',
+      signal: AbortSignal.timeout(9000),
+      headers: {
+        'Content-Type': 'application/json',
+        'User-Agent': IOS_INNERTUBE_UA,
+      },
+      body: JSON.stringify({
+        videoId,
+        context: {
+          client: {
+            clientName: 'IOS',
+            clientVersion: '20.10.4',
+            deviceModel: 'iPhone16,2',
+            hl: 'fr',
+            gl: 'FR',
+          },
+        },
+      }),
+    });
+    if (!res.ok) return null;
+    const j = (await res.json()) as {
+      playabilityStatus?: { status?: string };
+      videoDetails?: {
+        title?: string;
+        author?: string;
+        lengthSeconds?: string;
+        thumbnail?: { thumbnails?: { url?: string }[] };
+      };
+      streamingData?: {
+        formats?: { itag?: number; height?: number; mimeType?: string; url?: string }[];
+        adaptiveFormats?: { itag?: number; height?: number; mimeType?: string; url?: string }[];
+      };
+    };
+
+    if (j.playabilityStatus?.status !== 'OK' || !j.videoDetails) return null;
+
+    const details = j.videoDetails;
+    const allFmts = [
+      ...(j.streamingData?.formats || []),
+      ...(j.streamingData?.adaptiveFormats || []),
+    ];
+    const heightsSet = new Set<number>();
+    for (const f of allFmts) {
+      if (f.mimeType?.startsWith('video/') && typeof f.height === 'number') {
+        const b = normalizeHeightBucket(f.height);
+        if (b) heightsSet.add(b);
+      }
+    }
+    const videoHeights = Array.from(heightsSet).sort((a, b) => b - a);
+    const thumbs = details.thumbnail?.thumbnails || [];
+    const thumbUrl =
+      thumbs.length > 0
+        ? thumbs[thumbs.length - 1]?.url
+        : `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`;
+
+    const canonicalUrl = `https://www.youtube.com/watch?v=${videoId}`;
+    return {
+      result: {
+        success: true,
+        url: canonicalUrl,
+        title: details.title || 'Vidéo YouTube',
+        uploader: details.author || 'YouTube',
+        duration: Number(details.lengthSeconds || 0),
+        extractor: 'YouTube',
+        videoHeights: videoHeights.length > 0 ? videoHeights : [1080, 720, 480, 360],
+        // Temporarily stash raw URL in a symbol/lookup; caller compresses to dataUrl
+        thumbnailDataUrl: thumbUrl,
+      },
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function fastInspectTikTok(url: string): Promise<{ result: MediaInspectResult; streams?: FastMediaStreams } | null> {
+  if (!/(?:^|\.)(?:tiktok\.com|vt\.tiktok\.com|vm\.tiktok\.com)$/i.test(new URL(url).hostname)) {
+    return null;
+  }
+  try {
+    const api = `https://www.tikwm.com/api/?url=${encodeURIComponent(url)}&hd=1`;
+    const res = await fetch(api, {
+      signal: AbortSignal.timeout(9000),
+      headers: { 'User-Agent': DESKTOP_CHROME_UA },
+    });
+    if (!res.ok) return null;
+    const json = (await res.json()) as {
+      code?: number;
+      data?: {
+        id?: string;
+        title?: string;
+        duration?: number;
+        cover?: string;
+        play?: string;
+        hdplay?: string;
+        music?: string;
+        author?: { nickname?: string; unique_id?: string };
+      };
+    };
+    const d = json.data;
+    if (json.code !== 0 || !d || (!d.play && !d.hdplay)) return null;
+
+    const bestVid = d.hdplay || d.play || '';
+    const videoByH = new Map<number, string>();
+    if (d.hdplay) videoByH.set(1080, d.hdplay);
+    if (d.play) videoByH.set(720, d.play);
+
+    const canonicalUrl = url;
+    const streams: FastMediaStreams = {
+      expiresAt: Date.now() + 20 * 60_000,
+      canonicalUrl,
+      title: d.title || `TikTok_${d.id || Date.now()}`,
+      uploader: d.author?.nickname || d.author?.unique_id || 'TikTok',
+      extractor: 'TikTok',
+      duration: Number(d.duration || 0),
+      thumbnailUrl: d.cover,
+      directVideoByHeight: videoByH,
+      directBestVideoUrl: bestVid,
+      directAudioUrl: d.music || undefined,
+      requestHeaders: { 'User-Agent': DESKTOP_CHROME_UA },
+    };
+
+    return {
+      result: {
+        success: true,
+        url: canonicalUrl,
+        title: streams.title,
+        uploader: streams.uploader,
+        duration: streams.duration,
+        extractor: 'TikTok',
+        videoHeights: d.hdplay && d.play ? [1080, 720] : [1080],
+        thumbnailDataUrl: d.cover,
+      },
+      streams,
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function fastInspectFacebook(url: string): Promise<{ result: MediaInspectResult; streams?: FastMediaStreams } | null> {
+  const host = new URL(url).hostname.toLowerCase();
+  if (!host.includes('facebook.com') && host !== 'fb.watch' && host !== 'fb.me') {
+    return null;
+  }
+  try {
+    const res = await fetch(url, {
+      signal: AbortSignal.timeout(9000),
+      redirect: 'follow',
+      headers: {
+        'User-Agent': DESKTOP_CHROME_UA,
+        Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+        'Accept-Language': 'fr-FR,fr;q=0.9,en;q=0.8',
+        'Sec-Fetch-Mode': 'navigate',
+        'Sec-Fetch-Site': 'none',
+      },
+    });
+    if (!res.ok) return null;
+    const html = await res.text();
+    const hdMatch = html.match(/"(?:browser_native_hd_url|playable_url_quality_hd|hd_src)"\s*:\s*"([^"]+)"/);
+    const sdMatch = html.match(/"(?:browser_native_sd_url|playable_url|sd_src)"\s*:\s*"([^"]+)"/);
+    const hdUrl = hdMatch ? unescapeJsonUrl(hdMatch[1]) : undefined;
+    const sdUrl = sdMatch ? unescapeJsonUrl(sdMatch[1]) : undefined;
+    if (!hdUrl && !sdUrl) return null;
+
+    const titleMatch =
+      html.match(/<meta[^>]+property=["']og:title["'][^>]+content=["']([^"']+)["']/i) ||
+      html.match(/<title[^>]*>([^<]+)<\/title>/i);
+    const thumbMatch = html.match(/<meta[^>]+property=["']og:image["'][^>]+content=["']([^"']+)["']/i);
+    const title = titleMatch ? decodeHtmlEntities(titleMatch[1]).trim() : 'Vidéo Facebook';
+    const thumbUrl = thumbMatch ? decodeHtmlEntities(thumbMatch[1]) : undefined;
+
+    const videoByH = new Map<number, string>();
+    if (hdUrl) videoByH.set(720, hdUrl);
+    if (sdUrl) videoByH.set(480, sdUrl);
+
+    const streams: FastMediaStreams = {
+      expiresAt: Date.now() + 20 * 60_000,
+      canonicalUrl: url,
+      title,
+      uploader: 'Facebook',
+      extractor: 'Facebook',
+      duration: 0,
+      thumbnailUrl: thumbUrl,
+      directVideoByHeight: videoByH,
+      directBestVideoUrl: hdUrl || sdUrl,
+      requestHeaders: { 'User-Agent': DESKTOP_CHROME_UA },
+    };
+
+    return {
+      result: {
+        success: true,
+        url,
+        title,
+        uploader: 'Facebook',
+        duration: 0,
+        extractor: 'Facebook',
+        videoHeights: hdUrl && sdUrl ? [720, 480] : hdUrl ? [720] : [480],
+        thumbnailDataUrl: thumbUrl,
+      },
+      streams,
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function fastInspectDirectMedia(url: string): Promise<{ result: MediaInspectResult; streams?: FastMediaStreams } | null> {
+  try {
+    const pathname = new URL(url).pathname.toLowerCase();
+    const match = pathname.match(/\.(mp4|webm|mov|m4v|mp3|m4a|wav|flac|ogg)$/);
+    if (!match) return null;
+    const ext = match[1];
+    const isAudio = ['mp3', 'm4a', 'wav', 'flac', 'ogg'].includes(ext);
+    const rawName = decodeURIComponent(path.basename(pathname, `.${ext}`)) || 'Média direct';
+    const streams: FastMediaStreams = {
+      expiresAt: Date.now() + 20 * 60_000,
+      canonicalUrl: url,
+      title: rawName,
+      uploader: new URL(url).hostname,
+      extractor: 'Lien direct',
+      duration: 0,
+      directBestVideoUrl: isAudio ? undefined : url,
+      directAudioUrl: isAudio ? url : undefined,
+      requestHeaders: { 'User-Agent': DESKTOP_CHROME_UA },
+    };
+    return {
+      result: {
+        success: true,
+        url,
+        title: rawName,
+        uploader: streams.uploader,
+        duration: 0,
+        extractor: 'Lien direct',
+        videoHeights: isAudio ? [] : [1080, 720, 480],
+      },
+      streams,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function showDownloadCompleteNotification(
+  deps: DownloaderDeps,
+  jobId: string,
+  opts: DownloadMediaOptions,
+  outputPath: string,
+  track: Track | null
+): void {
+  try {
+    if (!Notification.isSupported()) return;
+    const titleText = track?.title || opts.title || path.basename(outputPath);
+    const isVideo = Boolean(track?.isVideo || opts.mode === 'video');
+    const icon = deps.getAppIcon?.();
+    const notif = new Notification({
+      title: isVideo ? 'Vidéo téléchargée — GOATEX MUSIC' : 'Audio téléchargé — GOATEX MUSIC',
+      body: `${titleText} • Clique pour voir et lire directement`,
+      icon,
+    });
+    notif.on('click', () => {
+      const win = deps.getMainWindow();
+      if (win && !win.isDestroyed()) {
+        if (win.isMinimized()) win.restore();
+        win.show();
+        win.focus();
+        win.webContents.send('download-notification-click', {
+          jobId,
+          trackId: track?.id,
+          outputPath,
+          isVideo,
+        });
+      }
+    });
+    notif.show();
+  } catch {
+    // Ignore OS notification failures cleanly
+  }
+}
+
+async function finalizeDownloadedFile(
+  deps: DownloaderDeps,
+  opts: DownloadMediaOptions,
+  finalPath: string
+): Promise<DownloadProgressEvent> {
+  const track = await deps.parseMediaTrack(finalPath, {
+    album:
+      opts.mode === 'video'
+        ? 'Vidéos Téléchargées — GOATEX'
+        : 'Musiques Téléchargées — GOATEX',
+  });
+  const doneEv: DownloadProgressEvent = {
+    jobId: opts.jobId,
+    status: 'done',
+    percent: 100,
+    detail: 'Ajouté à la bibliothèque GOATEX MUSIC',
+    outputPath: finalPath,
+    track: track ?? undefined,
+  };
+  emitProgress(deps.getMainWindow, doneEv);
+  showDownloadCompleteNotification(deps, opts.jobId, opts, finalPath, track);
+  return doneEv;
+}
+
+async function downloadDirectStreamToFile(
+  url: string,
+  destPath: string,
+  signal: AbortSignal,
+  headers: Record<string, string>,
+  onProgress: (received: number, total: number, bytesPerSec: number) => void
+): Promise<void> {
+  const res = await fetch(url, { signal, headers });
+  if (!res.ok || !res.body) {
+    throw new Error(`HTTP ${res.status}`);
+  }
+  const total = Number(res.headers.get('content-length') || 0);
+  const reader = res.body.getReader();
+  const ws = fs.createWriteStream(destPath);
+  const started = Date.now();
+  let received = 0;
+  let lastEmit = 0;
+
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value) {
+        ws.write(Buffer.from(value));
+        received += value.byteLength;
+        const now = Date.now();
+        if (now - lastEmit >= 220) {
+          lastEmit = now;
+          const elapsed = Math.max(0.25, (now - started) / 1000);
+          onProgress(received, total, received / elapsed);
+        }
+      }
+    }
+    await new Promise<void>((resolve, reject) => {
+      ws.on('finish', resolve);
+      ws.on('error', reject);
+      ws.end();
+    });
+  } catch (err) {
+    ws.destroy();
+    try {
+      if (fs.existsSync(destPath)) fs.rmSync(destPath, { force: true });
+    } catch {
+      // Ignore
+    }
+    throw err;
+  }
+}
+
+async function tryFastHttpDownload(
+  deps: DownloaderDeps,
+  opts: DownloadMediaOptions,
+  streams: FastMediaStreams,
+  outDir: string
+): Promise<DownloadProgressEvent | null> {
+  const controller = new AbortController();
+  let aborted = false;
+  activeJobs.set(opts.jobId, {
+    cancel: () => {
+      aborted = true;
+      controller.abort();
+    },
+  });
+
+  const tmpDir = path.join(os.tmpdir(), `goatex-dl-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`);
+  fs.mkdirSync(tmpDir, { recursive: true });
+
+  try {
+    const reqHeaders = streams.requestHeaders || { 'User-Agent': DESKTOP_CHROME_UA };
+    const safeTitle = sanitizeFileName(opts.title || streams.title);
+    let sourceUrl: string | undefined;
+
+    if (opts.mode === 'audio') {
+      sourceUrl = streams.directAudioUrl || streams.directBestVideoUrl;
+    } else {
+      const maxH = /^\d+$/.test(opts.videoQuality) ? Number(opts.videoQuality) : 9999;
+      if (streams.directVideoByHeight && streams.directVideoByHeight.size > 0) {
+        const sorted = Array.from(streams.directVideoByHeight.entries()).sort((a, b) => b[0] - a[0]);
+        const picked = sorted.find(([h]) => h <= maxH) || sorted[sorted.length - 1];
+        sourceUrl = picked?.[1];
+      }
+      sourceUrl = sourceUrl || streams.directBestVideoUrl;
+    }
+
+    if (!sourceUrl) return null;
+
+    const rawExt = path.extname(new URL(sourceUrl).pathname).toLowerCase() || '.mp4';
+    const rawTmp = path.join(tmpDir, `raw${['.mp4', '.mp3', '.m4a', '.webm', '.wav', '.flac'].includes(rawExt) ? rawExt : '.mp4'}`);
+
+    emitProgress(deps.getMainWindow, {
+      jobId: opts.jobId,
+      status: 'downloading',
+      percent: 5,
+      detail: `Téléchargement rapide (${streams.extractor})…`,
+    });
+
+    await downloadDirectStreamToFile(sourceUrl, rawTmp, controller.signal, reqHeaders, (rec, tot, bps) => {
+      const pct = tot > 0 ? Math.min(92, Math.max(5, Math.round((rec / tot) * 88) + 4)) : 45;
+      const mbps = (bps / (1024 * 1024)).toFixed(2);
+      const eta =
+        tot > rec && bps > 1024
+          ? `${Math.max(1, Math.round((tot - rec) / bps))}s`
+          : undefined;
+      emitProgress(deps.getMainWindow, {
+        jobId: opts.jobId,
+        status: 'downloading',
+        percent: pct,
+        speed: `${mbps}Mo/s`,
+        eta,
+        detail: `Téléchargement direct (${streams.extractor})…`,
+      });
+    });
+
+    const audioFmt: DownloadAudioFormat = opts.audioFormat || 'mp3';
+    const targetExt = opts.mode === 'audio' ? audioFmt : 'mp4';
+    let finalPath = path.join(outDir, `${safeTitle}.${targetExt}`);
+    let suffix = 1;
+    while (fs.existsSync(finalPath)) {
+      finalPath = path.join(outDir, `${safeTitle} (${suffix}).${targetExt}`);
+      suffix++;
+    }
+
+    emitProgress(deps.getMainWindow, {
+      jobId: opts.jobId,
+      status: 'processing',
+      percent: 95,
+      detail: 'Finalisation & ajout des métadonnées (FFmpeg)…',
+    });
+
+    const ffmpeg = deps.getFfmpegPath();
+    const ffArgs: string[] = ['-y', '-i', rawTmp];
+
+    if (opts.mode === 'audio') {
+      ffArgs.push('-vn');
+      if (audioFmt === 'mp3') ffArgs.push('-c:a', 'libmp3lame', '-b:a', '320k');
+      else if (audioFmt === 'm4a') ffArgs.push('-c:a', 'aac', '-b:a', '256k');
+      else if (audioFmt === 'wav') ffArgs.push('-c:a', 'pcm_s16le');
+      else if (audioFmt === 'flac') ffArgs.push('-c:a', 'flac');
+    } else {
+      ffArgs.push('-c:v', 'copy', '-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart');
+    }
+    ffArgs.push('-metadata', `title=${streams.title}`, '-metadata', `artist=${streams.uploader}`, finalPath);
+
+    let ff = await runProcess(ffmpeg, ffArgs, 90000);
+    if (ff.code !== 0 && opts.mode === 'video') {
+      // Fallback re-encode if stream codec wasn't H.264-in-MP4 compatible
+      ff = await runProcess(
+        ffmpeg,
+        ['-y', '-i', rawTmp, '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '22', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart', finalPath],
+        120000
+      );
+    }
+
+    if (ff.code !== 0 || !fs.existsSync(finalPath)) {
+      return null;
+    }
+
+    return await finalizeDownloadedFile(deps, opts, finalPath);
+  } catch {
+    if (aborted) {
+      const ev: DownloadProgressEvent = {
+        jobId: opts.jobId,
+        status: 'canceled',
+        percent: 0,
+        detail: 'Téléchargement annulé.',
+      };
+      emitProgress(deps.getMainWindow, ev);
+      return ev;
+    }
+    return null;
+  } finally {
+    activeJobs.delete(opts.jobId);
+    try {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    } catch {
+      // Ignore
+    }
   }
 }
 
@@ -316,9 +910,9 @@ export function registerDownloaderIpc(deps: DownloaderDeps): void {
         defaultDownloadDir: getDefaultDownloadDir(),
         detail: 'Mise à jour du moteur yt-dlp en cours…',
       });
-      const upd = await runYtDlpCommand(['-U'], 60000);
+      const upd = await runYtDlpCommand(['-U'], 90000);
       if (upd.code === 0) {
-        const ver = await fetchYtDlpVersion();
+        const ver = await fetchYtDlpVersion(true);
         return emitStatus(deps.getMainWindow, {
           supported: true,
           engineReady: true,
@@ -354,6 +948,37 @@ export function registerDownloaderIpc(deps: DownloaderDeps): void {
       };
     }
 
+    const cached = inspectCache.get(validUrl);
+    if (cached && cached.expiresAt > Date.now()) {
+      return cached.result;
+    }
+
+    // 1. Try ultra-fast direct native extractors FIRST (< 1.5s, eliminates yt-dlp timeouts!)
+    const fastMatch =
+      (await fastInspectYouTube(validUrl)) ||
+      (await fastInspectTikTok(validUrl)) ||
+      (await fastInspectFacebook(validUrl)) ||
+      (await fastInspectDirectMedia(validUrl));
+
+    if (fastMatch?.result.success) {
+      const thumbData = await fetchThumbnailDataUrl(
+        fastMatch.result.thumbnailDataUrl,
+        deps.compressCoverBuffer
+      );
+      const finalRes: MediaInspectResult = {
+        ...fastMatch.result,
+        thumbnailDataUrl: thumbData,
+      };
+      if (fastMatch.streams) {
+        fastStreamsCache.set(finalRes.url, fastMatch.streams);
+        fastStreamsCache.set(validUrl, fastMatch.streams);
+      }
+      inspectCache.set(validUrl, { expiresAt: Date.now() + 10 * 60_000, result: finalRes });
+      inspectCache.set(finalRes.url, { expiresAt: Date.now() + 10 * 60_000, result: finalRes });
+      return finalRes;
+    }
+
+    // 2. Fallback to yt-dlp for 1,000+ other platforms (Instagram, Vimeo, SoundCloud, etc.)
     const engine = await ensureYtDlpEngine(deps.getMainWindow, false);
     if (!engine.engineReady) {
       return {
@@ -369,16 +994,24 @@ export function registerDownloaderIpc(deps: DownloaderDeps): void {
       [
         '--encoding',
         'utf-8',
+        '--ignore-config',
         ...jsRuntimeArgs,
         '--dump-single-json',
         '--no-warnings',
         '--no-playlist',
+        '--no-check-formats',
+        '--socket-timeout',
+        '15',
+        '--retries',
+        '2',
+        '--extractor-retries',
+        '2',
         '--ffmpeg-location',
         ffmpegDir,
         '--',
         validUrl,
       ],
-      60000
+      120000
     );
 
     if (res.code !== 0 || !res.stdout.trim()) {
@@ -409,16 +1042,11 @@ export function registerDownloaderIpc(deps: DownloaderDeps): void {
       for (const fmt of info.formats || []) {
         if (
           typeof fmt.height === 'number' &&
-          fmt.height >= 240 &&
           fmt.vcodec &&
           fmt.vcodec !== 'none'
         ) {
-          if (fmt.height >= 2000) heightsSet.add(2160);
-          else if (fmt.height >= 1400) heightsSet.add(1440);
-          else if (fmt.height >= 1000) heightsSet.add(1080);
-          else if (fmt.height >= 680) heightsSet.add(720);
-          else if (fmt.height >= 460) heightsSet.add(480);
-          else if (fmt.height >= 320) heightsSet.add(360);
+          const b = normalizeHeightBucket(fmt.height);
+          if (b) heightsSet.add(b);
         }
       }
       const videoHeights = Array.from(heightsSet).sort((a, b) => b - a);
@@ -427,7 +1055,7 @@ export function registerDownloaderIpc(deps: DownloaderDeps): void {
         deps.compressCoverBuffer
       );
 
-      return {
+      const finalRes: MediaInspectResult = {
         success: true,
         url: info.webpage_url || validUrl,
         title: info.title || 'Média sans titre',
@@ -437,6 +1065,8 @@ export function registerDownloaderIpc(deps: DownloaderDeps): void {
         extractor: info.extractor_key || info.extractor || 'Web',
         videoHeights: videoHeights.length > 0 ? videoHeights : [1080, 720, 480, 360],
       };
+      inspectCache.set(validUrl, { expiresAt: Date.now() + 10 * 60_000, result: finalRes });
+      return finalRes;
     } catch {
       return {
         success: false,
@@ -459,6 +1089,17 @@ export function registerDownloaderIpc(deps: DownloaderDeps): void {
         };
       }
 
+      const outDir = opts.outputDir || getDefaultDownloadDir();
+      fs.mkdirSync(outDir, { recursive: true });
+
+      // 1. Fast Direct HTTP + FFmpeg path when direct CDN URL was resolved (TikTok / Facebook / Direct)
+      const cachedStreams = fastStreamsCache.get(validUrl);
+      if (cachedStreams && cachedStreams.expiresAt > Date.now()) {
+        const fastRes = await tryFastHttpDownload(deps, opts, cachedStreams, outDir);
+        if (fastRes) return fastRes;
+      }
+
+      // 2. Reliable yt-dlp path (YouTube, playlists/clips fallback, 1,000+ extractors)
       const engine = await ensureYtDlpEngine(deps.getMainWindow, false);
       if (!engine.engineReady) {
         return {
@@ -469,8 +1110,6 @@ export function registerDownloaderIpc(deps: DownloaderDeps): void {
         };
       }
 
-      const outDir = opts.outputDir || getDefaultDownloadDir();
-      fs.mkdirSync(outDir, { recursive: true });
       const ffmpegDir = path.dirname(deps.getFfmpegPath());
       const jsRuntimeArgs = ensureNodeJsRuntimeArgs();
       const jobStartedAtMs = Date.now();
@@ -478,8 +1117,16 @@ export function registerDownloaderIpc(deps: DownloaderDeps): void {
       const args: string[] = [
         '--encoding',
         'utf-8',
+        '--ignore-config',
         ...jsRuntimeArgs,
         '--no-playlist',
+        '--no-check-formats',
+        '--concurrent-fragments',
+        '4',
+        '--socket-timeout',
+        '20',
+        '--retries',
+        '3',
         '--newline',
         '--progress',
         '--windows-filenames',
@@ -524,22 +1171,30 @@ export function registerDownloaderIpc(deps: DownloaderDeps): void {
       });
 
       return new Promise<DownloadProgressEvent>((resolve) => {
-        const proc = spawn(getYtDlpPath(), args, {
+        const proc: ChildProcess = spawn(getYtDlpPath(), args, {
           windowsHide: true,
           shell: false,
           env: getYtDlpEnv(),
         });
-        activeJobs.set(opts.jobId, proc);
+        let canceled = false;
+        activeJobs.set(opts.jobId, {
+          cancel: () => {
+            canceled = true;
+            try {
+              proc.kill('SIGTERM');
+            } catch {
+              // Ignore
+            }
+          },
+        });
 
         let finalPath = '';
         let lastStderr = '';
-        let canceled = false;
 
         const handleLine = (line: string) => {
           const clean = line.trim();
           if (!clean) return;
 
-          // Match: [download]  45.2% of ~  25.10MiB at    3.21MiB/s ETA 00:05
           const pctMatch = clean.match(/\[download\]\s+(\d+(?:\.\d+)?)%/);
           if (pctMatch) {
             const pct = Math.min(96, Math.max(2, Math.round(Number(pctMatch[1]))));
@@ -571,21 +1226,20 @@ export function registerDownloaderIpc(deps: DownloaderDeps): void {
             return;
           }
 
-          // Output from --print after_move:filepath
           if (path.isAbsolute(clean) && fs.existsSync(clean)) {
             finalPath = clean;
           }
         };
 
         let outBuf = '';
-        proc.stdout.on('data', (chunk: Buffer) => {
+        proc.stdout?.on('data', (chunk: Buffer) => {
           outBuf += chunk.toString('utf-8');
           const lines = outBuf.split(/\r?\n/);
           outBuf = lines.pop() ?? '';
           for (const line of lines) handleLine(line);
         });
 
-        proc.stderr.on('data', (chunk: Buffer) => {
+        proc.stderr?.on('data', (chunk: Buffer) => {
           const txt = chunk.toString('utf-8');
           lastStderr = (lastStderr + txt).slice(-600);
         });
@@ -607,7 +1261,6 @@ export function registerDownloaderIpc(deps: DownloaderDeps): void {
           }
 
           if (code === 0 && (!finalPath || !fs.existsSync(finalPath))) {
-            // Fallback: locate newest downloaded media file written in outDir since job started
             try {
               const allowedExts =
                 opts.mode === 'audio'
@@ -632,22 +1285,7 @@ export function registerDownloaderIpc(deps: DownloaderDeps): void {
           }
 
           if (code === 0 && finalPath && fs.existsSync(finalPath)) {
-            const track = await deps.parseMediaTrack(finalPath, {
-              album:
-                opts.mode === 'video'
-                  ? 'Vidéos Téléchargées — GOATEX'
-                  : 'Musiques Téléchargées — GOATEX',
-            });
-            const doneEv: DownloadProgressEvent = {
-              jobId: opts.jobId,
-              status: 'done',
-              percent: 100,
-              detail: 'Ajouté à la bibliothèque GOATEX MUSIC',
-              outputPath: finalPath,
-              track: track ?? undefined,
-            };
-            emitProgress(deps.getMainWindow, doneEv);
-            resolve(doneEv);
+            resolve(await finalizeDownloadedFile(deps, opts, finalPath));
           } else {
             const errText = lastStderr.trim().split(/\r?\n/).filter(Boolean).slice(-2).join(' — ');
             const errEv: DownloadProgressEvent = {
@@ -673,7 +1311,6 @@ export function registerDownloaderIpc(deps: DownloaderDeps): void {
           resolve(errEv);
         });
 
-        // Tag cancellation flag when cancelMediaDownload kills proc
         proc.once('exit', (_c, sig) => {
           if (sig === 'SIGTERM' || sig === 'SIGKILL') canceled = true;
         });
@@ -682,10 +1319,10 @@ export function registerDownloaderIpc(deps: DownloaderDeps): void {
   );
 
   ipcMain.handle('downloader-cancel', (_ev, jobId: string) => {
-    const proc = activeJobs.get(jobId);
-    if (!proc) return false;
+    const job = activeJobs.get(jobId);
+    if (!job) return false;
     try {
-      proc.kill('SIGTERM');
+      job.cancel();
       return true;
     } catch {
       return false;

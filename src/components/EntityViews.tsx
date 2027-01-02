@@ -31,7 +31,7 @@ const TrackRow: React.FC<{
   index?: number;
   queueTracks: Track[];
   showAlbum?: boolean;
-}> = ({ track, index, queueTracks, showAlbum = true }) => {
+}> = React.memo(({ track, index, queueTracks, showAlbum = true }) => {
   const currentTrackId = useStudioStore((s) => s.currentTrackId);
   const activeGhostId = useStudioStore((s) => s.activeGhostId);
   const isPlaying = useStudioStore((s) => s.isPlaying);
@@ -72,6 +72,7 @@ const TrackRow: React.FC<{
 
   return (
     <div
+      style={{ contentVisibility: 'auto', containIntrinsicSize: '0 58px' }}
       className={`group flex items-center gap-3 px-3 py-2 rounded-2xl border transition-colors ${active
           ? 'bg-[var(--accent-soft)] border-[var(--accent-border)]'
           : 'border-transparent hover:bg-[var(--bg-surface-hover)]'
@@ -246,7 +247,7 @@ const TrackRow: React.FC<{
       </div>
     </div>
   );
-};
+});
 
 const GhostClipCard: React.FC<{ ghost: GhostClip; trackMap: Map<string, Track> }> = ({
   ghost,

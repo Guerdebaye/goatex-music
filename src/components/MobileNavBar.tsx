@@ -26,10 +26,14 @@ export const MobileNavBar: React.FC = () => {
   const navIndex = useStudioStore((s) => s.navIndex);
   const navigate = useStudioStore((s) => s.navigate);
   const loop = useStudioStore((s) => s.loop);
+  const downloadHistory = useStudioStore((s) => s.downloadHistory);
   const importFiles = useStudioStore((s) => s.importFiles);
   const importFolder = useStudioStore((s) => s.importFolder);
   const moreOpen = useStudioStore((s) => s.mobileDrawerOpen);
   const setMoreOpen = useStudioStore((s) => s.setMobileDrawerOpen);
+  const activeDownload = downloadHistory.find(
+    (d) => d.status === 'preparing' || d.status === 'downloading' || d.status === 'processing'
+  );
 
   const curSection = navHistory[navIndex]?.section || 'home';
   const android = isAndroidApp();
@@ -96,12 +100,15 @@ export const MobileNavBar: React.FC = () => {
         <button
           type="button"
           onClick={() => setMoreOpen(!moreOpen)}
-          className={`cursor-pointer flex flex-col items-center justify-center gap-0.5 min-h-[48px] rounded-xl transition-colors ${
+          className={`cursor-pointer relative flex flex-col items-center justify-center gap-0.5 min-h-[48px] rounded-xl transition-colors ${
             moreOpen || isMoreSection ? 'text-[var(--accent)]' : 'text-[var(--text-muted)]'
           }`}
         >
           <MoreHorizontal className="w-5 h-5" aria-hidden="true" />
-          <span className="text-[10px] font-medium">Plus</span>
+          {activeDownload && (
+            <span className="absolute top-1.5 right-3 w-2 h-2 rounded-full bg-[var(--cyan)] animate-pulse" />
+          )}
+          <span className="text-[10px] font-medium">{activeDownload ? `${activeDownload.percent}%` : 'Plus'}</span>
         </button>
       </nav>
 
@@ -143,7 +150,7 @@ export const MobileNavBar: React.FC = () => {
                   { id: 'playlists' as NavSection, label: 'Playlists', icon: <ListMusic className="w-4 h-4 text-[var(--accent)]" /> },
                   { id: 'clips' as NavSection, label: 'Clips & Fantômes', icon: <Ghost className="w-4 h-4 text-[var(--cyan)]" /> },
                   { id: 'search' as NavSection, label: 'Recherche', icon: <Search className="w-4 h-4 text-[var(--text-primary)]" /> },
-                  { id: 'download' as NavSection, label: 'Télécharger', icon: <Download className="w-4 h-4 text-[var(--cyan)]" /> },
+                  { id: 'download' as NavSection, label: activeDownload ? `Télécharger (${activeDownload.percent}%)` : 'Télécharger', icon: <Download className="w-4 h-4 text-[var(--cyan)]" /> },
                   { id: 'guide' as NavSection, label: 'Guide rapide', icon: <BookOpen className="w-4 h-4 text-[var(--accent)]" /> },
                   { id: 'settings' as NavSection, label: 'Profil & À propos', icon: <Settings className="w-4 h-4 text-[var(--text-secondary)]" /> },
                 ].map((item) => (

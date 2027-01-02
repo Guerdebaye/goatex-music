@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.goatex.music"
-    android:versionCode="30101"
-    android:versionName="3.1.1">
+    android:versionCode="30200"
+    android:versionName="3.2.0">
 
     <uses-sdk
         android:minSdkVersion="26"
@@ -20,6 +20,7 @@
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- Needed only for Chromium WebView local https://goatex.local interceptor on some OEM ROMs; external traffic is blocked natively -->
     <uses-permission android:name="android.permission.INTERNET" />
@@ -51,5 +52,10 @@
             android:name="com.goatex.music.PlaybackService"
             android:exported="false"
             android:foregroundServiceType="mediaPlayback" />
+
+        <service
+            android:name="com.goatex.music.DownloadService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
     </application>
 </manifest>

@@ -266,18 +266,15 @@ export const App: React.FC = () => {
           <Sidebar />
 
           <main className="flex-1 min-w-0 min-h-0 overflow-hidden relative">
-            <AnimatePresence mode="wait" initial={false}>
-              <motion.div
-                key={routeKey}
-                initial={{ opacity: 0, y: 10 }}
-                animate={{ opacity: 1, y: 0 }}
-                exit={{ opacity: 0, y: -6 }}
-                transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
-                className="h-full w-full"
-              >
-                {renderPage()}
-              </motion.div>
-            </AnimatePresence>
+            <motion.div
+              key={routeKey}
+              initial={{ opacity: 0.72, y: 4 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.1, ease: [0.22, 1, 0.36, 1] }}
+              className="h-full w-full"
+            >
+              {renderPage()}
+            </motion.div>
           </main>
         </div>
 

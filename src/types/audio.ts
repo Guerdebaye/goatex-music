@@ -175,6 +175,7 @@ export interface PersistedData {
   recentTrackIds: string[];
   totalListenSeconds: number;
   userName: string;
+  downloadHistory?: DownloadRecord[];
 }
 
 export interface ToastMessage {
@@ -229,6 +230,9 @@ export interface DownloadMediaOptions {
   videoQuality: string; // 'best' | '2160' | '1440' | '1080' | '720' | '480' | '360'
   audioFormat: DownloadAudioFormat;
   outputDir?: string;
+  title?: string;
+  thumbnailDataUrl?: string;
+  badge?: string;
 }
 
 export interface DownloadProgressEvent {
@@ -241,6 +245,36 @@ export interface DownloadProgressEvent {
   outputPath?: string;
   track?: Track;
   error?: string;
+}
+
+export interface DownloadRecord {
+  jobId: string;
+  url: string;
+  title: string;
+  uploader?: string;
+  extractor?: string;
+  mode: DownloadMode;
+  badge: string;
+  status: 'preparing' | 'downloading' | 'processing' | 'done' | 'error' | 'canceled';
+  percent: number;
+  speed?: string;
+  eta?: string;
+  detail?: string;
+  outputPath?: string;
+  trackId?: string;
+  fileSize?: number;
+  duration?: number;
+  thumbnailDataUrl?: string;
+  error?: string;
+  createdAt: number;
+  completedAt?: number;
+}
+
+export interface DownloadNotificationPayload {
+  jobId: string;
+  trackId?: string;
+  outputPath?: string;
+  isVideo?: boolean;
 }
 
 export interface DownloaderStatus {
@@ -291,6 +325,7 @@ export interface GoatexAPI {
   cancelMediaDownload: (jobId: string) => Promise<boolean>;
   onDownloadProgress: (callback: (ev: DownloadProgressEvent) => void) => () => void;
   onDownloaderStatus: (callback: (st: DownloaderStatus) => void) => () => void;
+  onDownloadNotificationClick: (callback: (payload: DownloadNotificationPayload) => void) => () => void;
 }
 
 declare global {

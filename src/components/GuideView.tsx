@@ -29,7 +29,7 @@ export const GuideView: React.FC = () => {
   const setStageOpen = useStudioStore((s) => s.setStageOpen);
   const setInterfaceMode = useStudioStore((s) => s.setInterfaceMode);
   const currentAppVersion = useStudioStore(
-    (s) => s.updateStatus.currentAppVersion || '3.3.1'
+    (s) => s.updateStatus.currentAppVersion || '3.3.2'
   );
 
   const android = isAndroidApp();

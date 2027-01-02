@@ -206,6 +206,7 @@ export interface UpdateStatus {
   notes?: string;
   progress?: number;
   otaActive?: boolean;
+  justUpdated?: boolean;
   error?: string;
 }
 

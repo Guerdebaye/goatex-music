@@ -142,8 +142,8 @@ function getCurrentStatusBase(): UpdateStatus {
 
 let currentStatus: UpdateStatus = {
   state: 'idle',
-  currentAppVersion: '3.3.1',
-  currentBundleVersion: 'v3.3.1 (intégré)',
+  currentAppVersion: '3.3.2',
+  currentBundleVersion: 'v3.3.2 (intégré)',
   otaActive: false,
 };
 
@@ -327,7 +327,7 @@ export async function checkForUpdates(silent = false): Promise<UpdateStatus> {
         !manifest.bundleVersion || compareSemver(manifest.bundleVersion, app.getVersion()) >= 0;
 
       if (minOk && notDowngrade && pendingMeta && pendingMeta.bundleVersion === manifest.bundleVersion) {
-        promotePendingOta();
+        const promoted = promotePendingOta();
         pendingKind = null;
         return emitStatus({
           state: 'up-to-date',
@@ -335,6 +335,7 @@ export async function checkForUpdates(silent = false): Promise<UpdateStatus> {
           availableVersion: undefined,
           notes: undefined,
           progress: undefined,
+          justUpdated: promoted || undefined,
         });
       }
 
@@ -412,7 +413,7 @@ export async function checkForUpdates(silent = false): Promise<UpdateStatus> {
           notes: manifest.notes,
         };
         fs.writeFileSync(getOtaPendingMetaPath(), JSON.stringify(newMeta, null, 2), 'utf-8');
-        promotePendingOta();
+        const promoted = promotePendingOta();
 
         pendingKind = null;
         return emitStatus({
@@ -420,6 +421,7 @@ export async function checkForUpdates(silent = false): Promise<UpdateStatus> {
           availableVersion: undefined,
           notes: undefined,
           progress: undefined,
+          justUpdated: promoted || undefined,
         });
       }
     }
@@ -467,7 +469,12 @@ export function applyUpdate(mainWindow: BrowserWindow | null): void {
   }
   promotePendingOta();
   pendingKind = null;
-  emitStatus({ state: 'up-to-date', availableVersion: undefined, progress: undefined });
+  emitStatus({
+    state: 'up-to-date',
+    availableVersion: undefined,
+    progress: undefined,
+    justUpdated: undefined,
+  });
   if (mainWindow && !mainWindow.isDestroyed()) {
     void mainWindow.loadFile(getActiveIndexHtmlPath());
   }

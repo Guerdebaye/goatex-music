@@ -266,7 +266,21 @@ let listenTickInterval: ReturnType<typeof setInterval> | null = null;
 let updateCheckInterval: ReturnType<typeof setInterval> | null = null;
 let listenTicksSincePersist = 0;
 let syncRequestSeq = 0;
+let pendingSilentOtaReload = false;
 const shuffleVisitedIndices = new Set<number>();
+
+function trySilentOtaReload(get: () => StudioState): void {
+  if (!pendingSilentOtaReload) return;
+  const s = get();
+  const hasActiveDownloads = s.downloadHistory.some(
+    (d) => d.status === 'preparing' || d.status === 'downloading' || d.status === 'processing'
+  );
+  if (s.isPlaying || hasActiveDownloads || s.downloadInspecting || s.exportModalOpen) {
+    return;
+  }
+  pendingSilentOtaReload = false;
+  void getPlatform().applyUpdate();
+}
 
 function flushPersistNow(get: () => StudioState): void {
   if (saveDebounceTimer) {
@@ -446,6 +460,9 @@ export const useStudioStore = create<StudioState>((set, get) => ({
           onNext: () => void st.nextTrack(),
           onSeek: (t) => st.seek(t),
         });
+        if (!playing) {
+          trySilentOtaReload(get);
+        }
       },
       onTrackEnded: () => {
         const s = get();
@@ -519,9 +536,13 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       }
     });
 
-    // Subscribe to OTA & Native auto-updater events
+    // Subscribe to silent OTA auto-updater events
     getPlatform().onUpdateStatus((status) => {
       set({ updateStatus: status });
+      if (status.justUpdated) {
+        pendingSilentOtaReload = true;
+        trySilentOtaReload(get);
+      }
     });
     void getPlatform()
       .getUpdateStatus()
@@ -1870,6 +1891,9 @@ function applyDownloadProgressEvent(
     });
   } else if (ev.status === 'canceled' && prevStatus !== 'canceled') {
     get().persist();
+  }
+  if (terminal) {
+    trySilentOtaReload(get);
   }
 }
 

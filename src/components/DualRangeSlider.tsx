@@ -177,7 +177,7 @@ export const DualRangeSlider: React.FC<DualRangeSliderProps> = ({
           onKeyDown={(e) => handleKeyDown('start', e)}
           style={{ left: `${startPct}%`, zIndex: activeHandle === 'start' ? 30 : 20 }}
           className={`absolute top-1/2 -translate-x-1/2 -translate-y-1/2 w-5 h-5 rounded-full bg-white border-2 border-[var(--accent)] shadow-md flex items-center justify-center transition-transform focus:outline-none focus:ring-2 focus:ring-[var(--accent)] ${
-            activeHandle === 'start' ? 'scale-115 ring-4 ring-[var(--accent)]/25' : 'hover:scale-110'
+            activeHandle === 'start' ? 'scale-110 ring-4 ring-[var(--accent)]/25' : 'hover:scale-110'
           }`}
         >
           <span className="w-1.5 h-1.5 rounded-full bg-[var(--accent)]" />
@@ -204,7 +204,7 @@ export const DualRangeSlider: React.FC<DualRangeSliderProps> = ({
           onKeyDown={(e) => handleKeyDown('end', e)}
           style={{ left: `${endPct}%`, zIndex: activeHandle === 'end' ? 30 : 21 }}
           className={`absolute top-1/2 -translate-x-1/2 -translate-y-1/2 w-5 h-5 rounded-full bg-white border-2 border-[var(--accent)] shadow-md flex items-center justify-center transition-transform focus:outline-none focus:ring-2 focus:ring-[var(--accent)] ${
-            activeHandle === 'end' ? 'scale-115 ring-4 ring-[var(--accent)]/25' : 'hover:scale-110'
+            activeHandle === 'end' ? 'scale-110 ring-4 ring-[var(--accent)]/25' : 'hover:scale-110'
           }`}
         >
           <span className="w-1.5 h-1.5 rounded-full bg-[var(--accent)]" />

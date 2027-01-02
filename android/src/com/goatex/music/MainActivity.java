@@ -90,7 +90,7 @@ import java.util.zip.ZipInputStream;
 public class MainActivity extends Activity {
 
     private static final String APP_HOST = "goatex.local";
-    private static final String APP_VERSION = "3.3.1";
+    private static final String APP_VERSION = "3.3.2";
     private static final String OTA_MANIFEST_URL =
             "https://github.com/Guerdebaye/goatex-music/releases/download/ota-latest/ota-manifest.json";
     private static final int REQ_AUDIO_PERM = 2001;
@@ -1613,7 +1613,8 @@ public class MainActivity extends Activity {
             String availableVersion,
             String notes,
             Integer progress,
-            String error
+            String error,
+            boolean justUpdated
     ) {
         try {
             JSONObject active = readActiveOtaMeta();
@@ -1625,6 +1626,7 @@ public class MainActivity extends Activity {
                     ? active.optString("bundleVersion", "v" + APP_VERSION)
                     : "v" + APP_VERSION + " (intégré)");
             o.put("otaActive", active != null);
+            if (justUpdated) o.put("justUpdated", true);
             if (availableVersion != null) o.put("availableVersion", availableVersion);
             if (notes != null) o.put("notes", notes);
             if (progress != null) o.put("progress", progress);
@@ -1633,6 +1635,17 @@ public class MainActivity extends Activity {
         } catch (Exception e) {
             return "{\"state\":\"idle\",\"currentAppVersion\":\"" + APP_VERSION + "\",\"currentBundleVersion\":\"v" + APP_VERSION + "\",\"otaActive\":false}";
         }
+    }
+
+    private String buildUpdateStatusJson(
+            String state,
+            String kind,
+            String availableVersion,
+            String notes,
+            Integer progress,
+            String error
+    ) {
+        return buildUpdateStatusJson(state, kind, availableVersion, notes, progress, error, false);
     }
 
     private void showUpdateReadyNotification(String version, String notes) {
@@ -1687,7 +1700,19 @@ public class MainActivity extends Activity {
             Integer progress,
             String error
     ) {
-        final String json = buildUpdateStatusJson(state, kind, availableVersion, notes, progress, error);
+        emitUpdateStatus(state, kind, availableVersion, notes, progress, error, false);
+    }
+
+    private void emitUpdateStatus(
+            String state,
+            String kind,
+            String availableVersion,
+            String notes,
+            Integer progress,
+            String error,
+            boolean justUpdated
+    ) {
+        final String json = buildUpdateStatusJson(state, kind, availableVersion, notes, progress, error, justUpdated);
         lastUpdateStatusJson = json;
         // Silent background updates — no popup notification shown to user
         final String quoted = JSONObject.quote(json);
@@ -1793,7 +1818,8 @@ public class MainActivity extends Activity {
                 String installedBundle = activeMeta != null ? activeMeta.optString("bundleVersion", "") : "";
 
                 if (minOk && notDowngrade && pendingMeta != null && bundleVersion.equals(pendingMeta.optString("bundleVersion", ""))) {
-                    emitUpdateStatus("ready", "ota", bundleVersion, notes, 100, null);
+                    boolean promoted = promotePendingOta();
+                    emitUpdateStatus("up-to-date", "ota", null, null, null, null, promoted);
                     return;
                 }
 
@@ -1865,9 +1891,9 @@ public class MainActivity extends Activity {
                 newMeta.put("installedAt", System.currentTimeMillis());
                 newMeta.put("notes", notes);
                 writeFileUtf8(getOtaPendingMetaFile(), newMeta.toString());
-                promotePendingOta();
+                boolean promoted = promotePendingOta();
 
-                emitUpdateStatus("up-to-date", "ota", null, null, null, null);
+                emitUpdateStatus("up-to-date", "ota", null, null, null, null, promoted);
             } catch (Exception e) {
                 if (silent) {
                     emitUpdateStatus("idle", null, null, null, null, null);

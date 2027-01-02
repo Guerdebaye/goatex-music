@@ -156,11 +156,11 @@ const TrackRow: React.FC<{
         </div>
       </div>
 
-      <div className="hidden lg:flex items-center gap-2 font-mono-studio text-[10px] text-[var(--text-muted)]">
-        <span className="px-2 py-0.5 rounded-md bg-[var(--bg-well)] border border-[var(--border-subtle)] text-[var(--text-secondary)]">
+      <div className="flex items-center gap-1.5 sm:gap-2 font-mono-studio text-[10px] text-[var(--text-muted)] shrink-0">
+        <span className="hidden lg:inline px-2 py-0.5 rounded-md bg-[var(--bg-well)] border border-[var(--border-subtle)] text-[var(--text-secondary)]">
           {track.format}
         </span>
-        <span className="w-14 text-right">{formatFileSize(track.fileSize)}</span>
+        <span className="text-right">{formatFileSize(track.fileSize)}</span>
       </div>
 
       <span className="font-mono-studio text-xs text-[var(--text-muted)] w-12 text-right">
@@ -1067,9 +1067,10 @@ export const PlaylistsView: React.FC<{ playlistId?: string }> = ({ playlistId })
                         {tr.artist}
                       </div>
                     </div>
-                    <span className="font-mono-studio text-xs text-[var(--text-muted)]">
-                      {formatTime(tr.duration)}
-                    </span>
+                    <div className="flex items-center gap-2 shrink-0 font-mono-studio text-[11px] text-[var(--text-muted)]">
+                      <span>{formatFileSize(tr.fileSize)}</span>
+                      <span>{formatTime(tr.duration)}</span>
+                    </div>
                   </button>
                   <button
                     type="button"

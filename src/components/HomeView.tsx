@@ -16,7 +16,7 @@ import { BUILTIN_SOUND_MODES } from '../audio/presets';
 import { isAndroidApp } from '../platform/bridge';
 import { useStudioStore } from '../store/useStudioStore';
 import { buildAlbums, buildArtists, getTimeGreeting } from '../utils/library';
-import { formatDurationShort, formatTime } from '../utils/time';
+import { formatDurationShort, formatFileSize, formatTime } from '../utils/time';
 import { ArtworkCover, PlaylistMosaic } from './ArtworkCover';
 import { GoatexFox, MUSIC_FOX_EXPRESSIONS } from './GoatexFox';
 import { GoatexLogo } from './GoatexLogo';
@@ -333,9 +333,10 @@ export const HomeView: React.FC = () => {
                       {tr.artist}
                     </div>
                   </div>
-                  <span className="font-mono-studio text-[10px] text-[var(--text-muted)] pr-1.5">
-                    {formatTime(tr.duration)}
-                  </span>
+                  <div className="flex items-center gap-2 shrink-0 pr-1.5 font-mono-studio text-[10px] text-[var(--text-muted)]">
+                    <span>{formatFileSize(tr.fileSize)}</span>
+                    <span>{formatTime(tr.duration)}</span>
+                  </div>
                 </button>
               );
             })}
@@ -409,7 +410,7 @@ export const HomeView: React.FC = () => {
             onClick={() => navigate('alchemy')}
             className="cursor-pointer text-xs text-[var(--text-secondary)] hover:text-[var(--accent)] flex items-center gap-1"
           >
-            <span>Ouvrir le Rack DSP</span>
+            <span>Réglages audio</span>
             <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
           </button>
         </div>
@@ -580,9 +581,10 @@ export const HomeView: React.FC = () => {
                       </div>
                     </div>
                   </div>
-                  <span className="font-mono-studio text-[10px] text-[var(--text-muted)]">
-                    {formatTime(t.duration)}
-                  </span>
+                  <div className="flex items-center gap-2 shrink-0 font-mono-studio text-[10px] text-[var(--text-muted)]">
+                    <span>{formatFileSize(t.fileSize)}</span>
+                    <span>{formatTime(t.duration)}</span>
+                  </div>
                 </button>
               ))}
             </div>

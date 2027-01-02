@@ -480,7 +480,7 @@ export const WaveformDeck: React.FC = () => {
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2.5 min-w-0">
           <span className="text-[11px] font-mono-studio uppercase tracking-[0.14em] text-[var(--text-muted)] font-semibold">
-            Oscillographe Haute Précision
+            Visualisation Haute Précision
           </span>
           {currentTrack && (
             <span className="font-mono-studio text-[11px] px-2.5 py-0.5 rounded-full bg-[var(--accent-soft)] border border-[var(--accent-border)] text-[var(--accent)]">
@@ -489,7 +489,7 @@ export const WaveformDeck: React.FC = () => {
           )}
           {waveformLoading && (
             <span className="px-2.5 py-0.5 rounded-full text-[11px] font-mono-studio text-[var(--cyan)] bg-[var(--cyan-soft)] gx-shimmer">
-              Analyse PCM…
+              Analyse du son…
             </span>
           )}
         </div>

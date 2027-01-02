@@ -28,9 +28,8 @@ export const GuideView: React.FC = () => {
   const currentTrackId = useStudioStore((s) => s.currentTrackId);
   const setStageOpen = useStudioStore((s) => s.setStageOpen);
   const setInterfaceMode = useStudioStore((s) => s.setInterfaceMode);
-  const checkForUpdates = useStudioStore((s) => s.checkForUpdates);
   const currentAppVersion = useStudioStore(
-    (s) => s.updateStatus.currentAppVersion || '3.0.0'
+    (s) => s.updateStatus.currentAppVersion || '3.3.0'
   );
 
   const android = isAndroidApp();
@@ -99,7 +98,7 @@ export const GuideView: React.FC = () => {
       icon: <Sparkles className="w-4 h-4 text-[var(--amber)]" aria-hidden="true" />,
       title: '4. GOATEX Stage & Mini-Capsule flottante',
       summary:
-        'Profite du lecteur plein écran atmosphérique (avec paroles synchronisées .lrc) ou réduis l’app en mini-lecteur flottant.',
+        'Profite du lecteur plein écran atmosphérique (avec paroles synchronisées) ou réduis l’app en mini-lecteur flottant.',
       tips: [
         'Clique sur la pochette dans le lecteur du bas pour ouvrir GOATEX Stage plein écran.',
         'Si le fichier est une vidéo (.mp4, .mkv, .webm, .mov), Stage affiche automatiquement la vidéo avec mode plein écran !',
@@ -117,10 +116,10 @@ export const GuideView: React.FC = () => {
       icon: <Download className="w-4 h-4 text-[var(--accent)]" aria-hidden="true" />,
       title: '5. Télécharger YouTube, TikTok & Facebook',
       summary:
-        'Colle n’importe quel lien dans l’onglet Télécharger (Windows PC) et choisis Vidéo (MP4 1080p/720p) ou Son seulement (MP3/M4A/WAV/FLAC).',
+        'Colle n’importe quel lien dans l’onglet Télécharger, renomme le fichier, choisis un passage précis (début/fin) et prends la Vidéo complète ou le Son seulement.',
       tips: [
-        'Tous les téléchargements utilisent yt-dlp + FFmpeg local et s’ajoutent automatiquement à ta bibliothèque.',
-        'Si un site change ses protections, clique sur « Mettre à jour moteur » dans l’onglet Télécharger.',
+        'Tous les téléchargements affichent leur taille exacte et s’ajoutent automatiquement à ta bibliothèque.',
+        'Tu peux quitter l’onglet pendant un téléchargement : il continue en arrière-plan et t’avertit à la fin.',
       ],
       actionLabel: 'Ouvrir Télécharger',
       onAction: () => navigate('download'),
@@ -321,10 +320,10 @@ export const GuideView: React.FC = () => {
           <HelpCircle className="w-5 h-5 text-[var(--accent)] shrink-0" aria-hidden="true" />
           <div>
             <div className="text-xs font-semibold text-[var(--text-primary)]">
-              Mises à jour &amp; personnalisation
+              Personnalisation &amp; préférences
             </div>
             <div className="text-[11px] text-[var(--text-secondary)]">
-              Passe du thème sombre au thème clair, change ton nom d’auditeur ou vérifie les nouveautés 3.x.
+              Passe du thème sombre au thème clair ou change ton nom d’auditeur. Les mises à jour se font automatiquement.
             </div>
           </div>
         </div>
@@ -340,14 +339,11 @@ export const GuideView: React.FC = () => {
           </button>
           <button
             type="button"
-            onClick={() => {
-              void checkForUpdates(false);
-              navigate('settings');
-            }}
+            onClick={() => navigate('settings')}
             className="cursor-pointer gx-btn flex items-center gap-1.5 px-3.5 py-2 rounded-full text-xs font-medium"
           >
             <Settings className="w-3.5 h-3.5 text-[var(--accent)]" aria-hidden="true" />
-            <span>Paramètres &amp; MàJ</span>
+            <span>Paramètres</span>
           </button>
         </div>
       </section>

@@ -10,9 +10,10 @@ import {
   Link2,
   Loader2,
   Music2,
+  Pencil,
   Play,
-  RefreshCw,
   RotateCcw,
+  Scissors,
   Search,
   Sparkles,
   Trash2,
@@ -21,7 +22,7 @@ import {
 import { getPlatform, isAndroidApp } from '../platform/bridge';
 import { useStudioStore } from '../store/useStudioStore';
 import type { DownloadAudioFormat } from '../types/audio';
-import { formatFileSize, formatTime } from '../utils/time';
+import { clamp, formatFileSize, formatTime, parseTimecode } from '../utils/time';
 import { ArtworkCover } from './ArtworkCover';
 import { GoatexFox } from './GoatexFox';
 
@@ -47,6 +48,10 @@ export const DownloadView: React.FC = () => {
   const urlInput = useStudioStore((s) => s.downloadUrlInput);
   const inspecting = useStudioStore((s) => s.downloadInspecting);
   const inspectResult = useStudioStore((s) => s.downloadInspectResult);
+  const customTitle = useStudioStore((s) => s.downloadCustomTitle);
+  const trimEnabled = useStudioStore((s) => s.downloadTrimEnabled);
+  const trimStartSec = useStudioStore((s) => s.downloadTrimStartSec);
+  const trimEndSec = useStudioStore((s) => s.downloadTrimEndSec);
   const mode = useStudioStore((s) => s.downloadMode);
   const videoQuality = useStudioStore((s) => s.downloadVideoQuality);
   const audioFormat = useStudioStore((s) => s.downloadAudioFormat);
@@ -55,6 +60,10 @@ export const DownloadView: React.FC = () => {
   const highlightedId = useStudioStore((s) => s.highlightedDownloadId);
 
   const setUrlInput = useStudioStore((s) => s.setDownloadUrlInput);
+  const setCustomTitle = useStudioStore((s) => s.setDownloadCustomTitle);
+  const resetCustomTitle = useStudioStore((s) => s.resetDownloadCustomTitle);
+  const setTrimEnabled = useStudioStore((s) => s.setDownloadTrimEnabled);
+  const setTrimRange = useStudioStore((s) => s.setDownloadTrimRange);
   const setMode = useStudioStore((s) => s.setDownloadMode);
   const setVideoQuality = useStudioStore((s) => s.setDownloadVideoQuality);
   const setAudioFormat = useStudioStore((s) => s.setDownloadAudioFormat);
@@ -65,23 +74,32 @@ export const DownloadView: React.FC = () => {
   const cancelDownload = useStudioStore((s) => s.cancelDownload);
   const removeDownloadRecord = useStudioStore((s) => s.removeDownloadRecord);
   const clearCompletedDownloads = useStudioStore((s) => s.clearCompletedDownloads);
-  const updateDownloaderEngine = useStudioStore((s) => s.updateDownloaderEngine);
   const openDownloadedItem = useStudioStore((s) => s.openDownloadedItem);
   const clearHighlightedDownload = useStudioStore((s) => s.clearHighlightedDownload);
   const addToast = useStudioStore((s) => s.addToast);
 
   const [filter, setFilter] = useState<HistoryFilter>('all');
   const [historyQuery, setHistoryQuery] = useState('');
+  const [trimStartInput, setTrimStartInput] = useState('0:00');
+  const [trimEndInput, setTrimEndInput] = useState('0:30');
   const highlightRef = useRef<HTMLDivElement | null>(null);
   const android = isAndroidApp();
 
-  const trackCoverMap = useMemo(() => {
-    const m = new Map<string, string>();
+  const trackMetaMap = useMemo(() => {
+    const m = new Map<string, { cover?: string; fileSize?: number }>();
     for (const t of tracks) {
-      if (t.coverDataUrl) m.set(t.id, t.coverDataUrl);
+      m.set(t.id, { cover: t.coverDataUrl, fileSize: t.fileSize });
     }
     return m;
   }, [tracks]);
+
+  useEffect(() => {
+    setTrimStartInput(formatTime(trimStartSec));
+  }, [trimStartSec]);
+
+  useEffect(() => {
+    setTrimEndInput(formatTime(trimEndSec));
+  }, [trimEndSec]);
 
   useEffect(() => {
     if (!highlightedId) return;
@@ -150,15 +168,80 @@ export const DownloadView: React.FC = () => {
 
   const audioFormatChoices: { id: DownloadAudioFormat; label: string }[] = android
     ? [
-        { id: 'm4a', label: 'M4A (AAC Natif Rapide)' },
-        { id: 'mp3', label: 'MP3 (Si source MP3)' },
+        { id: 'm4a', label: 'M4A (Rapide)' },
+        { id: 'mp3', label: 'MP3 (Si disponible)' },
       ]
     : [
-        { id: 'mp3', label: 'MP3 (320 kbps)' },
-        { id: 'm4a', label: 'M4A (AAC)' },
-        { id: 'wav', label: 'WAV (Sans perte)' },
-        { id: 'flac', label: 'FLAC (Studio)' },
+        { id: 'mp3', label: 'MP3 (Standard)' },
+        { id: 'm4a', label: 'M4A (Léger)' },
+        { id: 'wav', label: 'WAV (Qualité maximale)' },
+        { id: 'flac', label: 'FLAC (Haute fidélité)' },
       ];
+
+  const totalInspectDuration =
+    inspectResult?.success && typeof inspectResult.duration === 'number' && inspectResult.duration > 0
+      ? inspectResult.duration
+      : 0;
+  const trimDuration = Math.max(1, trimEndSec - trimStartSec);
+  const trimFactor =
+    trimEnabled && totalInspectDuration > 0
+      ? clamp(trimDuration / totalInspectDuration, 0.01, 1)
+      : 1;
+
+  const estimateVideoBytes = (qualityId: string): number | undefined => {
+    const sizes = inspectResult?.formatSizes;
+    if (!sizes) return undefined;
+    let base: number | undefined;
+    if (qualityId === 'best') {
+      const vals = Object.values(sizes).filter((v) => typeof v === 'number' && v > 0);
+      if (vals.length > 0) base = Math.max(...vals);
+    } else {
+      base = sizes[qualityId];
+    }
+    if (!base || base <= 0) return undefined;
+    return Math.round(base * trimFactor);
+  };
+
+  const estimateAudioBytes = (fmt: DownloadAudioFormat): number | undefined => {
+    const targetDur = trimEnabled ? trimDuration : totalInspectDuration;
+    if (fmt === 'wav') {
+      return targetDur > 0 ? Math.round(targetDur * 176_400) : undefined;
+    }
+    if (fmt === 'flac') {
+      return targetDur > 0 ? Math.round(targetDur * 95_000) : undefined;
+    }
+    const base = inspectResult?.audioEstimatedBytes;
+    if (base && base > 0) {
+      return Math.round(base * trimFactor);
+    }
+    return targetDur > 0 ? Math.round(targetDur * (fmt === 'mp3' ? 40_000 : 20_000)) : undefined;
+  };
+
+  const selectedEstimatedBytes =
+    mode === 'video' ? estimateVideoBytes(videoQuality) : estimateAudioBytes(audioFormat);
+
+  const commitStartInput = () => {
+    const parsed = parseTimecode(trimStartInput);
+    if (parsed === null) {
+      setTrimStartInput(formatTime(trimStartSec));
+      return;
+    }
+    const maxAllowed = totalInspectDuration > 0 ? Math.max(0, totalInspectDuration - 1) : 36000;
+    const nextStart = clamp(parsed, 0, maxAllowed);
+    const nextEnd = trimEndSec <= nextStart + 1 ? Math.min(totalInspectDuration || 36000, nextStart + 10) : trimEndSec;
+    setTrimRange(nextStart, nextEnd);
+  };
+
+  const commitEndInput = () => {
+    const parsed = parseTimecode(trimEndInput);
+    if (parsed === null) {
+      setTrimEndInput(formatTime(trimEndSec));
+      return;
+    }
+    const ceiling = totalInspectDuration > 0 ? totalInspectDuration : 36000;
+    const nextEnd = clamp(parsed, trimStartSec + 1, ceiling);
+    setTrimRange(trimStartSec, nextEnd);
+  };
 
   return (
     <div className="h-full overflow-y-auto px-4 sm:px-6 lg:px-8 py-5 sm:py-6 space-y-6 max-w-5xl">
@@ -175,45 +258,30 @@ export const DownloadView: React.FC = () => {
           <div>
             <div className="flex items-center gap-2 text-[11px] font-mono-studio uppercase tracking-[0.18em] text-[var(--accent)] font-semibold">
               <Download className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>Extracteur Direct — {android ? 'Android Natif' : 'Style ClipGrab'}</span>
+              <span>Téléchargeur GOATEX</span>
             </div>
             <h1 className="font-display text-2xl sm:text-3xl font-bold text-[var(--text-primary)] mt-0.5">
               Télécharger Vidéo &amp; Musique
             </h1>
             <p className="text-xs text-[var(--text-secondary)] mt-1">
-              YouTube, TikTok, Facebook &amp; liens directs — analyse rapide, choix Vidéo MP4 ou Son
-              seul, poursuite en arrière-plan.
+              YouTube, TikTok, Facebook &amp; liens directs — renomme, choisis un passage précis,
+              vidéo ou son seulement, et continue d’écouter pendant le téléchargement.
             </p>
           </div>
         </div>
 
-        {/* Engine Status & Update (Windows) or Native Badge (Android) */}
+        {/* Ready Status Pill */}
         <div className="flex flex-wrap items-center gap-2">
           <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[11px] font-mono-studio gx-surface">
             <Sparkles className="w-3 h-3 text-[var(--accent)]" aria-hidden="true" />
             <span>
               {status?.updating
-                ? `Moteur ${status.progress ?? 0}%…`
+                ? `Préparation ${status.progress ?? 0}%…`
                 : status?.engineReady
-                  ? status.engineVersion || 'Moteur prêt'
-                  : 'Moteur prêt à installer au 1er lien'}
+                  ? 'Prêt à télécharger'
+                  : 'Prêt au premier lien'}
             </span>
           </span>
-          {!android && (
-            <button
-              type="button"
-              disabled={Boolean(status?.updating)}
-              onClick={() => void updateDownloaderEngine()}
-              title="Mettre à jour yt-dlp si un site (YouTube/TikTok) a changé"
-              className="cursor-pointer gx-btn flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium disabled:opacity-50"
-            >
-              <RefreshCw
-                className={`w-3.5 h-3.5 text-[var(--cyan)] ${status?.updating ? 'animate-spin' : ''}`}
-                aria-hidden="true"
-              />
-              <span>Mettre à jour moteur</span>
-            </button>
-          )}
         </div>
       </div>
 
@@ -261,7 +329,7 @@ export const DownloadView: React.FC = () => {
         {status?.updating && (
           <div className="space-y-1.5 pt-1">
             <div className="flex justify-between text-[11px] font-mono-studio text-[var(--text-secondary)]">
-              <span>{status.detail || 'Préparation du moteur de téléchargement…'}</span>
+              <span>{status.detail || 'Préparation du téléchargement…'}</span>
               <span>{status.progress ?? 0}%</span>
             </div>
             <div className="h-1.5 rounded-full bg-[var(--bg-well)] overflow-hidden">
@@ -315,9 +383,40 @@ export const DownloadView: React.FC = () => {
             </div>
           </div>
 
-          {/* Format / Quality Selector & Download Trigger */}
+          {/* Format / Rename / Cut Selector & Download Trigger */}
           <div className="md:col-span-7 flex flex-col justify-between gap-4">
             <div className="space-y-4">
+              {/* Custom Filename Input or Keep Original Name */}
+              <div>
+                <div className="flex items-center justify-between gap-2 mb-1.5">
+                  <label
+                    htmlFor="dl-custom-title"
+                    className="inline-flex items-center gap-1.5 text-[11px] font-mono-studio uppercase tracking-wider text-[var(--text-muted)]"
+                  >
+                    <Pencil className="w-3 h-3" aria-hidden="true" />
+                    <span>Nom du fichier</span>
+                  </label>
+                  {customTitle.trim() !== (inspectResult.title || '').trim() && (
+                    <button
+                      type="button"
+                      onClick={resetCustomTitle}
+                      className="cursor-pointer inline-flex items-center gap-1 text-[11px] text-[var(--accent)] hover:underline"
+                    >
+                      <RotateCcw className="w-3 h-3" aria-hidden="true" />
+                      <span>Garder le nom d’origine</span>
+                    </button>
+                  )}
+                </div>
+                <input
+                  id="dl-custom-title"
+                  type="text"
+                  value={customTitle}
+                  onChange={(e) => setCustomTitle(e.target.value)}
+                  placeholder={inspectResult.title || 'Nom du fichier'}
+                  className="w-full px-3.5 py-2.5 rounded-2xl text-xs sm:text-sm bg-[var(--bg-well)] border border-[var(--border-subtle)] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
+                />
+              </div>
+
               {/* Video vs Audio Only Toggle */}
               <div>
                 <div className="text-[11px] font-mono-studio uppercase tracking-wider text-[var(--text-muted)] mb-2">
@@ -334,7 +433,7 @@ export const DownloadView: React.FC = () => {
                     }`}
                   >
                     <Film className="w-4 h-4 shrink-0" aria-hidden="true" />
-                    <span>Vidéo + Audio (MP4)</span>
+                    <span>Vidéo + Son</span>
                   </button>
                   <button
                     type="button"
@@ -346,16 +445,16 @@ export const DownloadView: React.FC = () => {
                     }`}
                   >
                     <Music2 className="w-4 h-4 shrink-0" aria-hidden="true" />
-                    <span>Son seulement (Audio)</span>
+                    <span>Son seulement</span>
                   </button>
                 </div>
               </div>
 
-              {/* Quality or Format Options */}
+              {/* Quality or Format Options with Estimated Sizes */}
               {mode === 'video' ? (
                 <div>
                   <div className="text-[11px] font-mono-studio uppercase tracking-wider text-[var(--text-muted)] mb-2">
-                    Qualité vidéo (MP4 compatible)
+                    Qualité vidéo
                   </div>
                   <div className="flex flex-wrap gap-2">
                     {[
@@ -364,20 +463,24 @@ export const DownloadView: React.FC = () => {
                         id: String(h),
                         label: `${h}p${h >= 2160 ? ' 4K' : h === 1080 ? ' HD' : ''}`,
                       })),
-                    ].map((q) => (
-                      <button
-                        key={q.id}
-                        type="button"
-                        onClick={() => setVideoQuality(q.id)}
-                        className={`cursor-pointer px-3.5 py-1.5 rounded-full text-xs font-mono-studio border transition-colors ${
-                          videoQuality === q.id
-                            ? 'bg-[var(--accent)] text-white border-[var(--accent)]'
-                            : 'gx-btn'
-                        }`}
-                      >
-                        {q.label}
-                      </button>
-                    ))}
+                    ].map((q) => {
+                      const est = estimateVideoBytes(q.id);
+                      return (
+                        <button
+                          key={q.id}
+                          type="button"
+                          onClick={() => setVideoQuality(q.id)}
+                          className={`cursor-pointer px-3.5 py-1.5 rounded-full text-xs font-mono-studio border transition-colors ${
+                            videoQuality === q.id
+                              ? 'bg-[var(--accent)] text-white border-[var(--accent)]'
+                              : 'gx-btn'
+                          }`}
+                        >
+                          {q.label}
+                          {est ? ` (~${formatFileSize(est)})` : ''}
+                        </button>
+                      );
+                    })}
                   </div>
                 </div>
               ) : (
@@ -386,23 +489,153 @@ export const DownloadView: React.FC = () => {
                     Format audio
                   </div>
                   <div className="flex flex-wrap gap-2">
-                    {audioFormatChoices.map((fmt) => (
-                      <button
-                        key={fmt.id}
-                        type="button"
-                        onClick={() => setAudioFormat(fmt.id)}
-                        className={`cursor-pointer px-3.5 py-1.5 rounded-full text-xs font-mono-studio border transition-colors ${
-                          audioFormat === fmt.id
-                            ? 'bg-[var(--accent)] text-white border-[var(--accent)]'
-                            : 'gx-btn'
-                        }`}
-                      >
-                        {fmt.label}
-                      </button>
-                    ))}
+                    {audioFormatChoices.map((fmt) => {
+                      const est = estimateAudioBytes(fmt.id);
+                      return (
+                        <button
+                          key={fmt.id}
+                          type="button"
+                          onClick={() => setAudioFormat(fmt.id)}
+                          className={`cursor-pointer px-3.5 py-1.5 rounded-full text-xs font-mono-studio border transition-colors ${
+                            audioFormat === fmt.id
+                              ? 'bg-[var(--accent)] text-white border-[var(--accent)]'
+                              : 'gx-btn'
+                          }`}
+                        >
+                          {fmt.label}
+                          {est ? ` (~${formatFileSize(est)})` : ''}
+                        </button>
+                      );
+                    })}
                   </div>
                 </div>
               )}
+
+              {/* Interval / Target Cut Selector */}
+              <div className="gx-well rounded-2xl p-3.5 space-y-3 border border-[var(--border-subtle)]">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5 text-[11px] font-mono-studio uppercase tracking-wider text-[var(--text-muted)]">
+                    <Scissors className="w-3.5 h-3.5 text-[var(--accent)]" aria-hidden="true" />
+                    <span>Passage à télécharger</span>
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setTrimEnabled(false)}
+                      className={`cursor-pointer px-3 py-1 rounded-full text-[11px] font-medium border transition-colors ${
+                        !trimEnabled
+                          ? 'bg-[var(--accent)] text-white border-[var(--accent)]'
+                          : 'gx-btn text-[var(--text-secondary)]'
+                      }`}
+                    >
+                      Tout le média
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setTrimEnabled(true)}
+                      className={`cursor-pointer px-3 py-1 rounded-full text-[11px] font-medium border transition-colors ${
+                        trimEnabled
+                          ? 'bg-[var(--accent)] text-white border-[var(--accent)]'
+                          : 'gx-btn text-[var(--text-secondary)]'
+                      }`}
+                    >
+                      Couper un passage
+                    </button>
+                  </div>
+                </div>
+
+                {trimEnabled && (
+                  <div className="space-y-2.5 pt-1">
+                    <div className="grid grid-cols-2 gap-2.5">
+                      <div>
+                        <label
+                          htmlFor="dl-trim-start"
+                          className="text-[10px] font-mono-studio uppercase tracking-wider text-[var(--text-muted)] block mb-1"
+                        >
+                          Début
+                        </label>
+                        <input
+                          id="dl-trim-start"
+                          type="text"
+                          value={trimStartInput}
+                          onChange={(e) => setTrimStartInput(e.target.value)}
+                          onBlur={commitStartInput}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              commitStartInput();
+                            }
+                          }}
+                          placeholder="0:00"
+                          className="w-full px-3 py-1.5 rounded-xl font-mono-studio text-xs bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+                        />
+                      </div>
+                      <div>
+                        <label
+                          htmlFor="dl-trim-end"
+                          className="text-[10px] font-mono-studio uppercase tracking-wider text-[var(--text-muted)] block mb-1"
+                        >
+                          Fin
+                        </label>
+                        <input
+                          id="dl-trim-end"
+                          type="text"
+                          value={trimEndInput}
+                          onChange={(e) => setTrimEndInput(e.target.value)}
+                          onBlur={commitEndInput}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              commitEndInput();
+                            }
+                          }}
+                          placeholder="0:30"
+                          className="w-full px-3 py-1.5 rounded-xl font-mono-studio text-xs bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+                        />
+                      </div>
+                    </div>
+
+                    {totalInspectDuration > 2 && (
+                      <div className="space-y-1.5">
+                        <input
+                          type="range"
+                          min={0}
+                          max={Math.max(1, Math.floor(totalInspectDuration - 1))}
+                          step={1}
+                          value={Math.floor(trimStartSec)}
+                          onChange={(e) => {
+                            const nextS = Number(e.target.value);
+                            const nextE = Math.max(nextS + 1, trimEndSec);
+                            setTrimRange(nextS, nextE);
+                          }}
+                          aria-label="Début du passage"
+                          className="w-full accent-[var(--accent)]"
+                        />
+                        <input
+                          type="range"
+                          min={Math.min(Math.floor(totalInspectDuration), Math.floor(trimStartSec + 1))}
+                          max={Math.max(1, Math.floor(totalInspectDuration))}
+                          step={1}
+                          value={Math.floor(trimEndSec)}
+                          onChange={(e) => {
+                            const nextE = Number(e.target.value);
+                            setTrimRange(trimStartSec, nextE);
+                          }}
+                          aria-label="Fin du passage"
+                          className="w-full accent-[var(--accent)]"
+                        />
+                      </div>
+                    )}
+
+                    <div className="flex items-center justify-between text-[11px] font-mono-studio text-[var(--text-secondary)]">
+                      <span>Durée sélectionnée : {formatTime(trimDuration)}</span>
+                      {selectedEstimatedBytes && (
+                        <span>Taille estimée : ~{formatFileSize(selectedEstimatedBytes)}</span>
+                      )}
+                    </div>
+                  </div>
+                )}
+              </div>
 
               {/* Destination Folder */}
               <div className="flex items-center justify-between gap-2 gx-well rounded-2xl px-3.5 py-2.5 text-xs">
@@ -437,8 +670,11 @@ export const DownloadView: React.FC = () => {
               <Download className="w-4 h-4" aria-hidden="true" />
               <span>
                 {mode === 'video'
-                  ? `Télécharger la Vidéo (${videoQuality === 'best' ? 'Max' : `${videoQuality}p`})`
-                  : `Télécharger l’Audio (${audioFormat.toUpperCase()})`}
+                  ? `Télécharger la Vidéo (${videoQuality === 'best' ? 'Max' : `${videoQuality}p`}`
+                  : `Télécharger l’Audio (${audioFormat.toUpperCase()}`}
+                {trimEnabled ? ` • ${formatTime(trimStartSec)}–${formatTime(trimEndSec)}` : ''}
+                {selectedEstimatedBytes ? ` • ~${formatFileSize(selectedEstimatedBytes)}` : ''}
+                {')'}
               </span>
             </button>
           </div>
@@ -533,9 +769,9 @@ export const DownloadView: React.FC = () => {
               const st = job.status;
               const isBusy = st === 'preparing' || st === 'downloading' || st === 'processing';
               const isHighlighted = highlightedId === job.jobId;
-              const coverSrc =
-                (job.trackId ? trackCoverMap.get(job.trackId) : undefined) ||
-                job.thumbnailDataUrl;
+              const trackMeta = job.trackId ? trackMetaMap.get(job.trackId) : undefined;
+              const coverSrc = trackMeta?.cover || job.thumbnailDataUrl;
+              const displaySize = job.fileSize || trackMeta?.fileSize;
 
               return (
                 <div
@@ -586,7 +822,7 @@ export const DownloadView: React.FC = () => {
                           <span className="shrink-0 ml-2">
                             {job.percent}%
                             {job.speed ? ` • ${job.speed}` : ''}
-                            {job.eta ? ` • ETA ${job.eta}` : ''}
+                            {job.eta ? ` • Reste ${job.eta}` : ''}
                           </span>
                         </div>
                       </>
@@ -596,11 +832,9 @@ export const DownloadView: React.FC = () => {
                           <CheckCircle2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                           <span>Téléchargé</span>
                         </span>
-                        {job.fileSize && job.fileSize > 0 && (
-                          <span className="font-mono-studio text-[var(--text-muted)]">
-                            • {formatFileSize(job.fileSize)}
-                          </span>
-                        )}
+                        <span className="font-mono-studio text-[var(--text-primary)] font-semibold">
+                          • {displaySize && displaySize > 0 ? formatFileSize(displaySize) : 'Taille inconnue'}
+                        </span>
                         {job.duration && job.duration > 0 && (
                           <span className="font-mono-studio text-[var(--text-muted)]">
                             • {formatTime(job.duration)}

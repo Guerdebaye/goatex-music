@@ -48,11 +48,8 @@ export const App: React.FC = () => {
   const navigate = useStudioStore((s) => s.navigate);
   const goBack = useStudioStore((s) => s.goBack);
   const goForward = useStudioStore((s) => s.goForward);
-  const updateStatus = useStudioStore((s) => s.updateStatus);
-  const applyUpdate = useStudioStore((s) => s.applyUpdate);
 
   const [dragActive, setDragActive] = useState(false);
-  const [dismissedUpdateVer, setDismissedUpdateVer] = useState<string | null>(null);
   const dragDepthRef = useRef(0);
 
   const curNav = navHistory[navIndex] || { section: 'home' };
@@ -311,47 +308,6 @@ export const App: React.FC = () => {
               </div>
             </motion.div>
           )}
-        </AnimatePresence>
-
-        {/* Floating Non-Intrusive Update Ready Pill */}
-        <AnimatePresence>
-          {updateStatus.state === 'ready' &&
-            updateStatus.availableVersion !== dismissedUpdateVer && (
-              <motion.div
-                initial={{ opacity: 0, y: 16, scale: 0.96 }}
-                animate={{ opacity: 1, y: 0, scale: 1 }}
-                exit={{ opacity: 0, y: 12, scale: 0.96 }}
-                transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
-                className="fixed bottom-[148px] lg:bottom-24 left-4 right-4 sm:left-auto sm:right-5 sm:w-96 z-50 gx-elevated rounded-2xl p-3.5 border border-[var(--accent-border)] flex items-center gap-3 shadow-2xl"
-              >
-                <div className="w-10 h-10 rounded-xl bg-[var(--accent-soft)] border border-[var(--accent-border)] p-1 flex items-center justify-center shrink-0">
-                  <GoatexFox headOnly expr="success" className="w-full h-full" />
-                </div>
-                <div className="min-w-0 flex-1">
-                  <div className="text-xs font-semibold text-[var(--text-primary)] truncate">
-                    Nouvelle mise à jour ({updateStatus.availableVersion || 'prête'})
-                  </div>
-                  <div className="text-[11px] text-[var(--text-secondary)] truncate">
-                    {updateStatus.notes || 'Accepte pour mettre à jour instantanément.'}
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => void applyUpdate()}
-                  className="cursor-pointer gx-btn-primary px-3.5 py-1.5 rounded-full text-[11px] font-semibold shrink-0"
-                >
-                  Mettre à jour
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setDismissedUpdateVer(updateStatus.availableVersion || 'ready')}
-                  aria-label="Plus tard"
-                  className="cursor-pointer p-1 text-[var(--text-muted)] hover:text-[var(--text-primary)] shrink-0"
-                >
-                  <X className="w-3.5 h-3.5" aria-hidden="true" />
-                </button>
-              </motion.div>
-            )}
         </AnimatePresence>
 
         {/* GOATEX Toast Notifications */}

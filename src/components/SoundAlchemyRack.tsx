@@ -41,14 +41,14 @@ export const SoundAlchemyRack: React.FC = () => {
         <div className="flex items-center gap-3.5">
           <div
             className="hidden sm:flex w-12 h-12 items-center justify-center shrink-0"
-            title={dspBypass ? 'Alchimie Sonore en pause (Bypass)' : 'Alchimie Sonore active'}
+            title={dspBypass ? 'Effets sonores en pause' : 'Effets sonores actifs'}
           >
             <GoatexFox expr={dspBypass ? 'sleep' : 'magic'} className="w-full h-full drop-shadow-[0_2px_6px_rgba(0,0,0,0.24)]" />
           </div>
           <div>
             <div className="flex items-center gap-2 text-[11px] font-mono-studio uppercase tracking-[0.18em] text-[var(--accent)] font-semibold">
               <Sliders className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>Moteur DSP Temps Réel</span>
+              <span>Réglage Sonore en Direct</span>
             </div>
             <h1 className="font-display text-3xl font-bold text-[var(--text-primary)] mt-0.5">
               Alchimie Sonore &amp; EQ 10 Bandes
@@ -89,7 +89,7 @@ export const SoundAlchemyRack: React.FC = () => {
             }`}
           >
             <Power className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>{dspBypass ? 'DSP BYPASS' : 'DSP ACTIF'}</span>
+            <span>{dspBypass ? 'EFFETS COUPÉS' : 'EFFETS ACTIFS'}</span>
           </button>
         </div>
       </div>
@@ -215,7 +215,7 @@ export const SoundAlchemyRack: React.FC = () => {
             <div className="flex items-center justify-between">
               <span className="flex items-center gap-1.5 text-xs font-semibold text-[var(--text-primary)]">
                 <Waves className="w-3.5 h-3.5 text-[var(--accent)]" aria-hidden="true" />
-                Réverbération Convolution
+                Réverbération Ambiance
               </span>
               <span className="font-mono-studio text-xs text-[var(--accent)]">
                 {Math.round(workingMode.reverbMix * 100)}%

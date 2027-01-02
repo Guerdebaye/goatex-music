@@ -49,7 +49,6 @@ interface FastMediaStreams {
   directVideoByHeight?: Map<number, string>;
   directBestVideoUrl?: string;
   directAudioUrl?: string;
-  adaptiveAudioUrl?: string;
   requestHeaders?: Record<string, string>;
 }
 
@@ -129,7 +128,7 @@ function runProcess(
         } catch {
           // Ignore
         }
-        resolve({ code: -1, stdout, stderr: stderr || 'Délai dépassé' });
+        resolve({ code: -1, stdout, stderr: stderr || 'Temps d’attente dépassé' });
       }, timeoutMs);
 
       proc.stdout.on('data', (c: Buffer) => {
@@ -200,14 +199,13 @@ async function fetchYtDlpVersion(forceRefresh = false): Promise<string | undefin
 
 export async function getDownloaderStatus(): Promise<DownloaderStatus> {
   const ready = isYtDlpInstalled();
-  // Never block UI/inspect for 8s waiting on PyInstaller --version unpack; warm cache lazily
   if (ready && !cachedYtDlpVersion && !versionFetchInFlight) {
     void fetchYtDlpVersion(false);
   }
   return {
     supported: process.platform === 'win32',
     engineReady: ready,
-    engineVersion: cachedYtDlpVersion || (ready ? 'Hybride rapide + yt-dlp' : undefined),
+    engineVersion: cachedYtDlpVersion || (ready ? 'Prêt' : undefined),
     defaultDownloadDir: getDefaultDownloadDir(),
   };
 }
@@ -221,7 +219,7 @@ export async function ensureYtDlpEngine(
       supported: false,
       engineReady: false,
       defaultDownloadDir: getDefaultDownloadDir(),
-      error: 'Téléchargement natif disponible sur Windows PC.',
+      error: 'Téléchargement natif disponible sur Windows.',
     };
   }
   if (!forceDownload && isYtDlpInstalled()) {
@@ -239,7 +237,7 @@ export async function ensureYtDlpEngine(
         updating: true,
         progress: 5,
         defaultDownloadDir: getDefaultDownloadDir(),
-        detail: 'Téléchargement du moteur yt-dlp officiel…',
+        detail: 'Préparation du téléchargement…',
       });
 
       const res = await fetch(YTDLP_RELEASE_URL, {
@@ -247,10 +245,10 @@ export async function ensureYtDlpEngine(
         headers: { 'User-Agent': 'GOATEX-MUSIC-Downloader' },
       });
       if (!res.ok) {
-        throw new Error(`Téléchargement yt-dlp échoué (${res.status})`);
+        throw new Error(`Préparation interrompue (${res.status})`);
       }
       if (!ALLOWED_YTDLP_HOSTS.some((prefix) => res.url.startsWith(prefix))) {
-        throw new Error('Origine yt-dlp non autorisée.');
+        throw new Error('Source non autorisée.');
       }
 
       const total = Number(res.headers.get('content-length') || 0);
@@ -272,7 +270,7 @@ export async function ensureYtDlpEngine(
                 updating: true,
                 progress: Math.min(95, Math.max(8, Math.round((received / total) * 90))),
                 defaultDownloadDir: getDefaultDownloadDir(),
-                detail: `Téléchargement du moteur (${(received / (1024 * 1024)).toFixed(1)} Mo)…`,
+                detail: `Préparation (${(received / (1024 * 1024)).toFixed(1)} Mo)…`,
               });
             }
           }
@@ -281,7 +279,7 @@ export async function ensureYtDlpEngine(
 
       const buf = Buffer.concat(chunks);
       if (buf.byteLength < 3_000_000) {
-        throw new Error('Binaire yt-dlp incomplet.');
+        throw new Error('Téléchargement de l’outil incomplet.');
       }
       fs.writeFileSync(tmpPath, buf);
       fs.renameSync(tmpPath, exePath);
@@ -290,11 +288,11 @@ export async function ensureYtDlpEngine(
       return emitStatus(getMainWindow, {
         supported: true,
         engineReady: true,
-        engineVersion: ver,
+        engineVersion: ver || 'Prêt',
         updating: false,
         progress: 100,
         defaultDownloadDir: getDefaultDownloadDir(),
-        detail: ver ? `Moteur yt-dlp v${ver} prêt` : 'Moteur yt-dlp prêt',
+        detail: 'Prêt à télécharger',
       });
     } catch (err) {
       try {
@@ -358,6 +356,17 @@ function sanitizeFileName(name: string): string {
   return name.replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').replace(/\s+/g, ' ').trim().slice(0, 110) || 'goatex-media';
 }
 
+function buildUniqueFilePath(dir: string, baseName: string, ext: string): string {
+  const safeBase = sanitizeFileName(baseName);
+  let candidate = path.join(dir, `${safeBase}.${ext}`);
+  let suffix = 1;
+  while (fs.existsSync(candidate)) {
+    candidate = path.join(dir, `${safeBase} (${suffix}).${ext}`);
+    suffix++;
+  }
+  return candidate;
+}
+
 function decodeHtmlEntities(str: string): string {
   return str
     .replace(/&#x([0-9a-f]+);/gi, (_m, hex) => String.fromCodePoint(parseInt(hex, 16)))
@@ -377,6 +386,21 @@ function unescapeJsonUrl(raw: string): string {
     .replace(/\\u0026/gi, '&')
     .replace(/\\u003d/gi, '=')
     .replace(/&amp;/g, '&');
+}
+
+async function fetchRemoteContentLength(url: string | undefined, ua = DESKTOP_CHROME_UA): Promise<number | undefined> {
+  if (!url) return undefined;
+  try {
+    const res = await fetch(url, {
+      method: 'HEAD',
+      signal: AbortSignal.timeout(2500),
+      headers: { 'User-Agent': ua },
+    });
+    const len = Number(res.headers.get('content-length') || 0);
+    return Number.isFinite(len) && len > 0 ? len : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 async function fetchThumbnailDataUrl(
@@ -439,25 +463,49 @@ async function fastInspectYouTube(url: string): Promise<{ result: MediaInspectRe
         thumbnail?: { thumbnails?: { url?: string }[] };
       };
       streamingData?: {
-        formats?: { itag?: number; height?: number; mimeType?: string; url?: string }[];
-        adaptiveFormats?: { itag?: number; height?: number; mimeType?: string; url?: string }[];
+        formats?: { itag?: number; height?: number; mimeType?: string; contentLength?: string; bitrate?: number }[];
+        adaptiveFormats?: { itag?: number; height?: number; mimeType?: string; contentLength?: string; bitrate?: number }[];
       };
     };
 
     if (j.playabilityStatus?.status !== 'OK' || !j.videoDetails) return null;
 
     const details = j.videoDetails;
+    const durSec = Number(details.lengthSeconds || 0);
     const allFmts = [
       ...(j.streamingData?.formats || []),
       ...(j.streamingData?.adaptiveFormats || []),
     ];
+
+    let audioBytes = 0;
+    for (const f of j.streamingData?.adaptiveFormats || []) {
+      if (f.mimeType?.startsWith('audio/mp4')) {
+        const cl = Number(f.contentLength || 0) || (durSec > 0 && f.bitrate ? Math.round((f.bitrate * durSec) / 8) : 0);
+        if (f.itag === 140 || cl > audioBytes) {
+          audioBytes = cl;
+          if (f.itag === 140) break;
+        }
+      }
+    }
+
     const heightsSet = new Set<number>();
+    const formatSizes: Record<string, number> = {};
     for (const f of allFmts) {
       if (f.mimeType?.startsWith('video/') && typeof f.height === 'number') {
         const b = normalizeHeightBucket(f.height);
-        if (b) heightsSet.add(b);
+        if (!b) continue;
+        heightsSet.add(b);
+        const vBytes = Number(f.contentLength || 0) || (durSec > 0 && f.bitrate ? Math.round((f.bitrate * durSec) / 8) : 0);
+        if (vBytes > 0) {
+          const totalBytes = vBytes + audioBytes;
+          const prev = formatSizes[String(b)] || 0;
+          if (!prev || f.mimeType.includes('avc1')) {
+            formatSizes[String(b)] = totalBytes;
+          }
+        }
       }
     }
+
     const videoHeights = Array.from(heightsSet).sort((a, b) => b - a);
     const thumbs = details.thumbnail?.thumbnails || [];
     const thumbUrl =
@@ -472,10 +520,11 @@ async function fastInspectYouTube(url: string): Promise<{ result: MediaInspectRe
         url: canonicalUrl,
         title: details.title || 'Vidéo YouTube',
         uploader: details.author || 'YouTube',
-        duration: Number(details.lengthSeconds || 0),
+        duration: durSec,
         extractor: 'YouTube',
         videoHeights: videoHeights.length > 0 ? videoHeights : [1080, 720, 480, 360],
-        // Temporarily stash raw URL in a symbol/lookup; caller compresses to dataUrl
+        formatSizes: Object.keys(formatSizes).length > 0 ? formatSizes : undefined,
+        audioEstimatedBytes: audioBytes > 0 ? audioBytes : undefined,
         thumbnailDataUrl: thumbUrl,
       },
     };
@@ -504,6 +553,8 @@ async function fastInspectTikTok(url: string): Promise<{ result: MediaInspectRes
         cover?: string;
         play?: string;
         hdplay?: string;
+        hd_size?: number;
+        size?: number;
         music?: string;
         author?: { nickname?: string; unique_id?: string };
       };
@@ -515,6 +566,15 @@ async function fastInspectTikTok(url: string): Promise<{ result: MediaInspectRes
     const videoByH = new Map<number, string>();
     if (d.hdplay) videoByH.set(1080, d.hdplay);
     if (d.play) videoByH.set(720, d.play);
+
+    const formatSizes: Record<string, number> = {};
+    if (d.hd_size && d.hd_size > 0) formatSizes['1080'] = d.hd_size;
+    if (d.size && d.size > 0) formatSizes['720'] = d.size;
+    if (!formatSizes['1080'] && d.hdplay) {
+      const sz = await fetchRemoteContentLength(d.hdplay);
+      if (sz) formatSizes['1080'] = sz;
+    }
+    const audioSz = d.music ? await fetchRemoteContentLength(d.music) : undefined;
 
     const canonicalUrl = url;
     const streams: FastMediaStreams = {
@@ -540,6 +600,8 @@ async function fastInspectTikTok(url: string): Promise<{ result: MediaInspectRes
         duration: streams.duration,
         extractor: 'TikTok',
         videoHeights: d.hdplay && d.play ? [1080, 720] : [1080],
+        formatSizes: Object.keys(formatSizes).length > 0 ? formatSizes : undefined,
+        audioEstimatedBytes: audioSz,
         thumbnailDataUrl: d.cover,
       },
       streams,
@@ -578,6 +640,9 @@ async function fastInspectFacebook(url: string): Promise<{ result: MediaInspectR
       html.match(/<meta[^>]+property=["']og:title["'][^>]+content=["']([^"']+)["']/i) ||
       html.match(/<title[^>]*>([^<]+)<\/title>/i);
     const thumbMatch = html.match(/<meta[^>]+property=["']og:image["'][^>]+content=["']([^"']+)["']/i);
+    const durMatch = html.match(/"playable_duration_in_ms"\s*:\s*(\d+)/);
+    const durSec = durMatch ? Math.round(Number(durMatch[1]) / 1000) : 0;
+
     const title = titleMatch ? decodeHtmlEntities(titleMatch[1]).trim() : 'Vidéo Facebook';
     const thumbUrl = thumbMatch ? decodeHtmlEntities(thumbMatch[1]) : undefined;
 
@@ -585,13 +650,21 @@ async function fastInspectFacebook(url: string): Promise<{ result: MediaInspectR
     if (hdUrl) videoByH.set(720, hdUrl);
     if (sdUrl) videoByH.set(480, sdUrl);
 
+    const [hdSz, sdSz] = await Promise.all([
+      hdUrl ? fetchRemoteContentLength(hdUrl) : Promise.resolve(undefined),
+      sdUrl ? fetchRemoteContentLength(sdUrl) : Promise.resolve(undefined),
+    ]);
+    const formatSizes: Record<string, number> = {};
+    if (hdSz) formatSizes['720'] = hdSz;
+    if (sdSz) formatSizes['480'] = sdSz;
+
     const streams: FastMediaStreams = {
       expiresAt: Date.now() + 20 * 60_000,
       canonicalUrl: url,
       title,
       uploader: 'Facebook',
       extractor: 'Facebook',
-      duration: 0,
+      duration: durSec,
       thumbnailUrl: thumbUrl,
       directVideoByHeight: videoByH,
       directBestVideoUrl: hdUrl || sdUrl,
@@ -604,9 +677,10 @@ async function fastInspectFacebook(url: string): Promise<{ result: MediaInspectR
         url,
         title,
         uploader: 'Facebook',
-        duration: 0,
+        duration: durSec,
         extractor: 'Facebook',
         videoHeights: hdUrl && sdUrl ? [720, 480] : hdUrl ? [720] : [480],
+        formatSizes: Object.keys(formatSizes).length > 0 ? formatSizes : undefined,
         thumbnailDataUrl: thumbUrl,
       },
       streams,
@@ -624,6 +698,8 @@ async function fastInspectDirectMedia(url: string): Promise<{ result: MediaInspe
     const ext = match[1];
     const isAudio = ['mp3', 'm4a', 'wav', 'flac', 'ogg'].includes(ext);
     const rawName = decodeURIComponent(path.basename(pathname, `.${ext}`)) || 'Média direct';
+    const len = await fetchRemoteContentLength(url);
+
     const streams: FastMediaStreams = {
       expiresAt: Date.now() + 20 * 60_000,
       canonicalUrl: url,
@@ -644,6 +720,8 @@ async function fastInspectDirectMedia(url: string): Promise<{ result: MediaInspe
         duration: 0,
         extractor: 'Lien direct',
         videoHeights: isAudio ? [] : [1080, 720, 480],
+        formatSizes: !isAudio && len ? { '1080': len, '720': len } : undefined,
+        audioEstimatedBytes: isAudio ? len : undefined,
       },
       streams,
     };
@@ -665,8 +743,8 @@ function showDownloadCompleteNotification(
     const isVideo = Boolean(track?.isVideo || opts.mode === 'video');
     const icon = deps.getAppIcon?.();
     const notif = new Notification({
-      title: isVideo ? 'Vidéo téléchargée — GOATEX MUSIC' : 'Audio téléchargé — GOATEX MUSIC',
-      body: `${titleText} • Clique pour voir et lire directement`,
+      title: isVideo ? 'Vidéo prête — GOATEX MUSIC' : 'Musique prête — GOATEX MUSIC',
+      body: `${titleText} • Clique pour ouvrir et écouter directement`,
       icon,
     });
     notif.on('click', () => {
@@ -685,7 +763,7 @@ function showDownloadCompleteNotification(
     });
     notif.show();
   } catch {
-    // Ignore OS notification failures cleanly
+    // Ignore notification errors cleanly
   }
 }
 
@@ -694,7 +772,9 @@ async function finalizeDownloadedFile(
   opts: DownloadMediaOptions,
   finalPath: string
 ): Promise<DownloadProgressEvent> {
+  const chosenTitle = opts.title?.trim();
   const track = await deps.parseMediaTrack(finalPath, {
+    ...(chosenTitle ? { title: chosenTitle } : {}),
     album:
       opts.mode === 'video'
         ? 'Vidéos Téléchargées — GOATEX'
@@ -704,7 +784,7 @@ async function finalizeDownloadedFile(
     jobId: opts.jobId,
     status: 'done',
     percent: 100,
-    detail: 'Ajouté à la bibliothèque GOATEX MUSIC',
+    detail: 'Ajouté à ta bibliothèque',
     outputPath: finalPath,
     track: track ?? undefined,
   };
@@ -722,7 +802,7 @@ async function downloadDirectStreamToFile(
 ): Promise<void> {
   const res = await fetch(url, { signal, headers });
   if (!res.ok || !res.body) {
-    throw new Error(`HTTP ${res.status}`);
+    throw new Error(`Erreur de connexion (${res.status})`);
   }
   const total = Number(res.headers.get('content-length') || 0);
   const reader = res.body.getReader();
@@ -760,6 +840,16 @@ async function downloadDirectStreamToFile(
     }
     throw err;
   }
+}
+
+function getTrimRange(opts: DownloadMediaOptions): { active: boolean; start: number; end: number } {
+  if (!opts.trimEnabled) return { active: false, start: 0, end: 0 };
+  const s = Math.max(0, Number(opts.trimStartSec ?? 0));
+  const e = Number(opts.trimEndSec ?? 0);
+  if (!Number.isFinite(s) || !Number.isFinite(e) || e <= s + 0.5) {
+    return { active: false, start: 0, end: 0 };
+  }
+  return { active: true, start: s, end: e };
 }
 
 async function tryFastHttpDownload(
@@ -806,7 +896,7 @@ async function tryFastHttpDownload(
       jobId: opts.jobId,
       status: 'downloading',
       percent: 5,
-      detail: `Téléchargement rapide (${streams.extractor})…`,
+      detail: 'Téléchargement en cours…',
     });
 
     await downloadDirectStreamToFile(sourceUrl, rawTmp, controller.signal, reqHeaders, (rec, tot, bps) => {
@@ -820,30 +910,33 @@ async function tryFastHttpDownload(
         jobId: opts.jobId,
         status: 'downloading',
         percent: pct,
-        speed: `${mbps}Mo/s`,
+        speed: `${mbps} Mo/s`,
         eta,
-        detail: `Téléchargement direct (${streams.extractor})…`,
+        detail: 'Téléchargement en cours…',
       });
     });
 
     const audioFmt: DownloadAudioFormat = opts.audioFormat || 'mp3';
     const targetExt = opts.mode === 'audio' ? audioFmt : 'mp4';
-    let finalPath = path.join(outDir, `${safeTitle}.${targetExt}`);
-    let suffix = 1;
-    while (fs.existsSync(finalPath)) {
-      finalPath = path.join(outDir, `${safeTitle} (${suffix}).${targetExt}`);
-      suffix++;
-    }
+    const finalPath = buildUniqueFilePath(outDir, safeTitle, targetExt);
+    const trim = getTrimRange(opts);
 
     emitProgress(deps.getMainWindow, {
       jobId: opts.jobId,
       status: 'processing',
       percent: 95,
-      detail: 'Finalisation & ajout des métadonnées (FFmpeg)…',
+      detail: trim.active ? 'Découpage du passage choisi…' : 'Finalisation du fichier…',
     });
 
     const ffmpeg = deps.getFfmpegPath();
-    const ffArgs: string[] = ['-y', '-i', rawTmp];
+    const ffArgs: string[] = ['-y'];
+    if (trim.active) {
+      ffArgs.push('-ss', trim.start.toFixed(2));
+    }
+    ffArgs.push('-i', rawTmp);
+    if (trim.active) {
+      ffArgs.push('-t', (trim.end - trim.start).toFixed(2));
+    }
 
     if (opts.mode === 'audio') {
       ffArgs.push('-vn');
@@ -851,14 +944,16 @@ async function tryFastHttpDownload(
       else if (audioFmt === 'm4a') ffArgs.push('-c:a', 'aac', '-b:a', '256k');
       else if (audioFmt === 'wav') ffArgs.push('-c:a', 'pcm_s16le');
       else if (audioFmt === 'flac') ffArgs.push('-c:a', 'flac');
+    } else if (trim.active) {
+      // Accurate re-encode when cutting a video interval so the start frame is crisp
+      ffArgs.push('-c:v', 'libx264', '-preset', 'veryfast', '-crf', '21', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart');
     } else {
       ffArgs.push('-c:v', 'copy', '-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart');
     }
-    ffArgs.push('-metadata', `title=${streams.title}`, '-metadata', `artist=${streams.uploader}`, finalPath);
+    ffArgs.push('-metadata', `title=${safeTitle}`, '-metadata', `artist=${streams.uploader}`, finalPath);
 
-    let ff = await runProcess(ffmpeg, ffArgs, 90000);
-    if (ff.code !== 0 && opts.mode === 'video') {
-      // Fallback re-encode if stream codec wasn't H.264-in-MP4 compatible
+    let ff = await runProcess(ffmpeg, ffArgs, 120000);
+    if (ff.code !== 0 && opts.mode === 'video' && !trim.active) {
       ff = await runProcess(
         ffmpeg,
         ['-y', '-i', rawTmp, '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '22', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart', finalPath],
@@ -901,30 +996,7 @@ export function registerDownloaderIpc(deps: DownloaderDeps): void {
   );
 
   ipcMain.handle('downloader-update-engine', async () => {
-    if (isYtDlpInstalled()) {
-      emitStatus(deps.getMainWindow, {
-        supported: true,
-        engineReady: true,
-        updating: true,
-        progress: 40,
-        defaultDownloadDir: getDefaultDownloadDir(),
-        detail: 'Mise à jour du moteur yt-dlp en cours…',
-      });
-      const upd = await runYtDlpCommand(['-U'], 90000);
-      if (upd.code === 0) {
-        const ver = await fetchYtDlpVersion(true);
-        return emitStatus(deps.getMainWindow, {
-          supported: true,
-          engineReady: true,
-          engineVersion: ver,
-          updating: false,
-          progress: 100,
-          defaultDownloadDir: getDefaultDownloadDir(),
-          detail: ver ? `Moteur à jour (v${ver})` : 'Moteur yt-dlp à jour',
-        });
-      }
-    }
-    return ensureYtDlpEngine(deps.getMainWindow, true);
+    return ensureYtDlpEngine(deps.getMainWindow, false);
   });
 
   ipcMain.handle('downloader-choose-dir', async () => {
@@ -953,7 +1025,7 @@ export function registerDownloaderIpc(deps: DownloaderDeps): void {
       return cached.result;
     }
 
-    // 1. Try ultra-fast direct native extractors FIRST (< 1.5s, eliminates yt-dlp timeouts!)
+    // 1. Fast native direct inspect (< 1.5s)
     const fastMatch =
       (await fastInspectYouTube(validUrl)) ||
       (await fastInspectTikTok(validUrl)) ||
@@ -978,13 +1050,13 @@ export function registerDownloaderIpc(deps: DownloaderDeps): void {
       return finalRes;
     }
 
-    // 2. Fallback to yt-dlp for 1,000+ other platforms (Instagram, Vimeo, SoundCloud, etc.)
+    // 2. General fallback for other supported sites
     const engine = await ensureYtDlpEngine(deps.getMainWindow, false);
     if (!engine.engineReady) {
       return {
         success: false,
         url: validUrl,
-        error: engine.error || 'Moteur yt-dlp indisponible (vérifie ta connexion Internet).',
+        error: engine.error || 'Connexion impossible — vérifie ta connexion Internet.',
       };
     }
 
@@ -1015,11 +1087,10 @@ export function registerDownloaderIpc(deps: DownloaderDeps): void {
     );
 
     if (res.code !== 0 || !res.stdout.trim()) {
-      const errMsg = res.stderr.trim().split(/\r?\n/).filter(Boolean).slice(-2).join(' — ');
       return {
         success: false,
         url: validUrl,
-        error: errMsg || 'Impossible d’analyser ce lien.',
+        error: 'Impossible d’analyser ce lien pour le moment.',
       };
     }
 
@@ -1035,20 +1106,32 @@ export function registerDownloaderIpc(deps: DownloaderDeps): void {
         extractor_key?: string;
         extractor?: string;
         webpage_url?: string;
-        formats?: { height?: number; vcodec?: string }[];
+        formats?: { height?: number; vcodec?: string; acodec?: string; filesize?: number; filesize_approx?: number; tbr?: number }[];
       };
 
-      const heightsSet = new Set<number>();
+      const dur = typeof info.duration === 'number' ? info.duration : 0;
+      let audioBytes = 0;
       for (const fmt of info.formats || []) {
-        if (
-          typeof fmt.height === 'number' &&
-          fmt.vcodec &&
-          fmt.vcodec !== 'none'
-        ) {
-          const b = normalizeHeightBucket(fmt.height);
-          if (b) heightsSet.add(b);
+        if ((!fmt.vcodec || fmt.vcodec === 'none') && fmt.acodec && fmt.acodec !== 'none') {
+          const sz = fmt.filesize || fmt.filesize_approx || (dur > 0 && fmt.tbr ? Math.round((fmt.tbr * 1000 * dur) / 8) : 0);
+          if (sz > audioBytes) audioBytes = sz;
         }
       }
+
+      const heightsSet = new Set<number>();
+      const formatSizes: Record<string, number> = {};
+      for (const fmt of info.formats || []) {
+        if (typeof fmt.height === 'number' && fmt.vcodec && fmt.vcodec !== 'none') {
+          const b = normalizeHeightBucket(fmt.height);
+          if (!b) continue;
+          heightsSet.add(b);
+          const sz = fmt.filesize || fmt.filesize_approx || (dur > 0 && fmt.tbr ? Math.round((fmt.tbr * 1000 * dur) / 8) : 0);
+          if (sz > 0) {
+            formatSizes[String(b)] = sz + audioBytes;
+          }
+        }
+      }
+
       const videoHeights = Array.from(heightsSet).sort((a, b) => b - a);
       const thumbnailDataUrl = await fetchThumbnailDataUrl(
         info.thumbnail,
@@ -1060,10 +1143,12 @@ export function registerDownloaderIpc(deps: DownloaderDeps): void {
         url: info.webpage_url || validUrl,
         title: info.title || 'Média sans titre',
         uploader: info.uploader || info.channel || info.creator || 'Créateur inconnu',
-        duration: typeof info.duration === 'number' ? info.duration : 0,
+        duration: dur,
         thumbnailDataUrl,
         extractor: info.extractor_key || info.extractor || 'Web',
         videoHeights: videoHeights.length > 0 ? videoHeights : [1080, 720, 480, 360],
+        formatSizes: Object.keys(formatSizes).length > 0 ? formatSizes : undefined,
+        audioEstimatedBytes: audioBytes > 0 ? audioBytes : undefined,
       };
       inspectCache.set(validUrl, { expiresAt: Date.now() + 10 * 60_000, result: finalRes });
       return finalRes;
@@ -1071,7 +1156,7 @@ export function registerDownloaderIpc(deps: DownloaderDeps): void {
       return {
         success: false,
         url: validUrl,
-        error: 'Réponse JSON invalide lors de l’analyse du lien.',
+        error: 'Impossible de lire les informations de cette vidéo.',
       };
     }
   });
@@ -1085,34 +1170,45 @@ export function registerDownloaderIpc(deps: DownloaderDeps): void {
           jobId: opts.jobId,
           status: 'error',
           percent: 0,
-          error: 'Lien URL invalide.',
+          error: 'Lien invalide.',
         };
       }
 
       const outDir = opts.outputDir || getDefaultDownloadDir();
       fs.mkdirSync(outDir, { recursive: true });
 
-      // 1. Fast Direct HTTP + FFmpeg path when direct CDN URL was resolved (TikTok / Facebook / Direct)
       const cachedStreams = fastStreamsCache.get(validUrl);
       if (cachedStreams && cachedStreams.expiresAt > Date.now()) {
         const fastRes = await tryFastHttpDownload(deps, opts, cachedStreams, outDir);
         if (fastRes) return fastRes;
       }
 
-      // 2. Reliable yt-dlp path (YouTube, playlists/clips fallback, 1,000+ extractors)
       const engine = await ensureYtDlpEngine(deps.getMainWindow, false);
       if (!engine.engineReady) {
         return {
           jobId: opts.jobId,
           status: 'error',
           percent: 0,
-          error: engine.error || 'Moteur yt-dlp indisponible.',
+          error: engine.error || 'Téléchargement impossible pour le moment.',
         };
       }
 
       const ffmpegDir = path.dirname(deps.getFfmpegPath());
       const jsRuntimeArgs = ensureNodeJsRuntimeArgs();
       const jobStartedAtMs = Date.now();
+      const trim = getTrimRange(opts);
+
+      const customBase = opts.title?.trim() ? sanitizeFileName(opts.title) : '';
+      const targetExt = opts.mode === 'audio' ? (opts.audioFormat || 'mp3') : 'mp4';
+      const outputTemplate = customBase
+        ? buildUniqueFilePath(outDir, customBase, '%(ext)s').replace(/\.%\(ext\)s$/i, '.%(ext)s')
+        : path.join(outDir, '%(title).110B [%(id).16s].%(ext)s');
+
+      // Also avoid overwrite if chosen filename already exists with the target extension
+      const resolvedTemplate =
+        customBase && fs.existsSync(path.join(outDir, `${customBase}.${targetExt}`))
+          ? buildUniqueFilePath(outDir, customBase, targetExt).replace(new RegExp(`\\.${targetExt}$`, 'i'), '.%(ext)s')
+          : outputTemplate;
 
       const args: string[] = [
         '--encoding',
@@ -1134,10 +1230,18 @@ export function registerDownloaderIpc(deps: DownloaderDeps): void {
         ffmpegDir,
         '--add-metadata',
         '-o',
-        path.join(outDir, '%(title).110B [%(id).16s].%(ext)s'),
+        resolvedTemplate,
         '--print',
         'after_move:filepath',
       ];
+
+      if (trim.active) {
+        args.push(
+          '--download-sections',
+          `*${trim.start.toFixed(2)}-${trim.end.toFixed(2)}`,
+          '--force-keyframes-at-cuts'
+        );
+      }
 
       if (opts.mode === 'audio') {
         const fmt = opts.audioFormat || 'mp3';
@@ -1167,7 +1271,7 @@ export function registerDownloaderIpc(deps: DownloaderDeps): void {
         jobId: opts.jobId,
         status: 'preparing',
         percent: 2,
-        detail: 'Connexion au flux média…',
+        detail: 'Connexion au média…',
       });
 
       return new Promise<DownloadProgressEvent>((resolve) => {
@@ -1206,7 +1310,7 @@ export function registerDownloaderIpc(deps: DownloaderDeps): void {
               percent: pct,
               speed: speedMatch?.[1],
               eta: etaMatch?.[1],
-              detail: 'Téléchargement du flux…',
+              detail: trim.active ? 'Téléchargement du passage choisi…' : 'Téléchargement en cours…',
             });
             return;
           }
@@ -1221,7 +1325,7 @@ export function registerDownloaderIpc(deps: DownloaderDeps): void {
               jobId: opts.jobId,
               status: 'processing',
               percent: 97,
-              detail: 'Conversion & ajout des métadonnées (FFmpeg)…',
+              detail: 'Finalisation du fichier…',
             });
             return;
           }
@@ -1280,32 +1384,32 @@ export function registerDownloaderIpc(deps: DownloaderDeps): void {
                 finalPath = candidates[0];
               }
             } catch {
-              // Ignore fallback error
+              // Ignore
             }
           }
 
           if (code === 0 && finalPath && fs.existsSync(finalPath)) {
             resolve(await finalizeDownloadedFile(deps, opts, finalPath));
           } else {
-            const errText = lastStderr.trim().split(/\r?\n/).filter(Boolean).slice(-2).join(' — ');
+            const errText = lastStderr.trim().split(/\r?\n/).filter(Boolean).slice(-1)[0] || '';
             const errEv: DownloadProgressEvent = {
               jobId: opts.jobId,
               status: 'error',
               percent: 0,
-              error: errText || `Téléchargement échoué (code ${code}).`,
+              error: errText ? `Échec du téléchargement : ${errText.slice(0, 120)}` : 'Téléchargement impossible pour ce lien.',
             };
             emitProgress(deps.getMainWindow, errEv);
             resolve(errEv);
           }
         });
 
-        proc.on('error', (err) => {
+        proc.on('error', () => {
           activeJobs.delete(opts.jobId);
           const errEv: DownloadProgressEvent = {
             jobId: opts.jobId,
             status: 'error',
             percent: 0,
-            error: err.message,
+            error: 'Téléchargement impossible pour le moment.',
           };
           emitProgress(deps.getMainWindow, errEv);
           resolve(errEv);

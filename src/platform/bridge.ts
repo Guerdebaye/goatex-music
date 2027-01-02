@@ -35,6 +35,14 @@ interface AndroidNativeBridge {
     speed: number,
     callbackId: string
   ) => void;
+  exportVideoClipNative?: (
+    sourceUriStr: string,
+    fileName: string,
+    title: string,
+    startSec: number,
+    endSec: number,
+    callbackId: string
+  ) => void;
   saveExportedClip: (fileName: string, base64Wav: string, title: string) => string;
   getTrackLyrics: (filePath: string) => string;
   setStatusBarTheme: (isDark: boolean) => void;
@@ -87,8 +95,8 @@ let activeMediaHandlers: {
 
 export const DEFAULT_UPDATE_STATUS: UpdateStatus = {
   state: 'idle',
-  currentAppVersion: '3.2.0',
-  currentBundleVersion: 'v3.2.0 (intégré)',
+  currentAppVersion: '3.3.0',
+  currentBundleVersion: 'v3.3.0 (intégré)',
   otaActive: false,
 };
 
@@ -250,6 +258,20 @@ const androidApi: GoatexAPI = {
     return { synced: false, source: 'none', lines: [] };
   },
   exportAudioClip: async (options: ExportAudioOptions): Promise<ExportAudioResult> => {
+    if (options.format === 'mp4' && window.GoatexAndroid?.exportVideoClipNative) {
+      return callAndroidAsync<ExportAudioResult>(
+        (cbId) =>
+          window.GoatexAndroid?.exportVideoClipNative?.(
+            options.sourcePath,
+            options.fileName,
+            options.fileName,
+            options.start,
+            options.end,
+            cbId
+          ),
+        { success: false, error: 'Découpage vidéo interrompu.' }
+      );
+    }
     if (window.GoatexAndroid?.exportAudioClipNative) {
       const nativeRes = await callAndroidAsync<ExportAudioResult>(
         (cbId) =>
@@ -368,9 +390,9 @@ const androidApi: GoatexAPI = {
     return {
       supported: true,
       engineReady: true,
-      engineVersion: 'Android Natif',
+      engineVersion: 'Prêt',
       defaultDownloadDir: 'Download/GOATEX Téléchargements',
-      detail: 'Moteur natif Android (YouTube, TikTok, Facebook) prêt',
+      detail: 'Prêt à télécharger',
     };
   },
   ensureDownloaderEngine: async (): Promise<DownloaderStatus> =>

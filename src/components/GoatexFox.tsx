@@ -28,18 +28,18 @@ export interface FoxExpressionMeta {
 export const MUSIC_FOX_EXPRESSIONS: FoxExpressionMeta[] = [
   { id: 'idle', num: '01', name: 'Veille Studio', usage: 'Repos, barre latérale & pause' },
   { id: 'welcome', num: '02', name: 'Accueil Musical', usage: 'Ouverture & bienvenue' },
-  { id: 'loading', num: '03', name: 'Sprint Import', usage: 'Import audio, waveform & MàJ' },
-  { id: 'thinking', num: '04', name: 'Analyse BPM', usage: 'Détection des pics & transitoires' },
-  { id: 'coding', num: '05', name: 'Console DSP', usage: 'Égaliseur 10 bandes & réglages' },
-  { id: 'reading', num: '06', name: 'Paroles Live', usage: 'Lecture des paroles .lrc' },
-  { id: 'writing', num: '07', name: 'Découpe & Export', usage: 'Exportation d’extraits FFmpeg/WAV' },
+  { id: 'loading', num: '03', name: 'Sprint Import', usage: 'Importation, ondes & téléchargements' },
+  { id: 'thinking', num: '04', name: 'Analyse Tempo', usage: 'Détection du rythme & temps forts' },
+  { id: 'coding', num: '05', name: 'Console Sonore', usage: 'Égaliseur 10 bandes & réglages' },
+  { id: 'reading', num: '06', name: 'Paroles Live', usage: 'Lecture des paroles synchronisées' },
+  { id: 'writing', num: '07', name: 'Découpe & Export', usage: 'Enregistrement d’extraits audio & vidéo' },
   { id: 'flashcards', num: '08', name: 'Clips Fantômes', usage: 'Clips 0 Ko & cartes A–B' },
   { id: 'magic', num: '09', name: 'Alchimie Sonore', usage: 'Réverb, Lo-Fi & Spatial 8D' },
   { id: 'listening', num: '10', name: 'Écoute Live', usage: 'Lecture active & égaliseur' },
   { id: 'leaping', num: '11', name: 'Bond Musical', usage: 'Splash & glisser-déposer audio' },
   { id: 'guiding', num: '12', name: 'Découverte', usage: 'Recherche & exploration locale' },
   { id: 'focus', num: '13', name: 'Boucle A–B Focus', usage: 'Boucle précise & Focus/Nuit' },
-  { id: 'success', num: '14', name: 'Clip Prêt', usage: 'Export réussi & MàJ prête' },
+  { id: 'success', num: '14', name: 'Clip Prêt', usage: 'Enregistrement et téléchargement terminés' },
   { id: 'alert', num: '15', name: 'Capture -15s', usage: 'Capture rétroactive instantanée' },
   { id: 'sleep', num: '16', name: 'Veille Nocturne', usage: 'Repos silencieux' },
 ];
@@ -452,7 +452,7 @@ function renderHandProp(expr: FoxExpression): React.ReactNode {
         <circle cx="139.5" cy="248.5" r="2.2" fill="#E0A12C" />
         <circle cx="147" cy="248.5" r="2.2" fill="#2A6B4F" />
         <text x="204" y="251.5" fontFamily="JetBrains Mono, monospace" fontSize="8" fontWeight="700" fill="#38BDF8">
-          DSP
+          MIX
         </text>
         <line x1="133" y1="265" x2="188" y2="265" stroke="#38BDF8" strokeWidth="2.6" strokeLinecap="round" className="v35-code-line-1" />
         <line x1="141" y1="276" x2="212" y2="276" stroke="#F8CD72" strokeWidth="2.6" strokeLinecap="round" className="v35-code-line-2" />

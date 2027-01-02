@@ -137,7 +137,7 @@ export interface ExportAudioOptions {
   sourcePath: string;
   outputDir: string;
   fileName: string;
-  format: 'mp3' | 'wav' | 'flac' | 'ogg' | 'm4a';
+  format: 'mp3' | 'wav' | 'flac' | 'ogg' | 'm4a' | 'mp4';
   start: number;
   end: number;
   fadeInSec: number;
@@ -220,6 +220,8 @@ export interface MediaInspectResult {
   thumbnailDataUrl?: string;
   extractor?: string;
   videoHeights?: number[];
+  formatSizes?: Record<string, number>;
+  audioEstimatedBytes?: number;
   error?: string;
 }
 
@@ -233,6 +235,9 @@ export interface DownloadMediaOptions {
   title?: string;
   thumbnailDataUrl?: string;
   badge?: string;
+  trimEnabled?: boolean;
+  trimStartSec?: number;
+  trimEndSec?: number;
 }
 
 export interface DownloadProgressEvent {
@@ -268,6 +273,9 @@ export interface DownloadRecord {
   error?: string;
   createdAt: number;
   completedAt?: number;
+  trimEnabled?: boolean;
+  trimStartSec?: number;
+  trimEndSec?: number;
 }
 
 export interface DownloadNotificationPayload {

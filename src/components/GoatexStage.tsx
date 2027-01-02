@@ -547,15 +547,15 @@ const GoatexStageInner: React.FC = () => {
                         Aucune parole locale détectée
                       </div>
                       <p className="text-xs text-white/55 max-w-sm leading-relaxed">
-                        GOATEX MUSIC lit automatiquement les paroles intégrées aux tags audio ainsi que
-                        tout fichier <code className="px-1.5 py-0.5 rounded bg-white/10">.lrc</code>{' '}
-                        synchronisé placé dans le même dossier que le morceau (100 % hors ligne).
+                        GOATEX MUSIC affiche automatiquement les paroles incluses dans le fichier
+                        ou dans un fichier de paroles synchronisées placé dans le même dossier (100 %
+                        hors ligne).
                       </p>
                     </div>
                   ) : (
                     <div className="space-y-4 py-8">
                       <div className="text-[10px] font-mono-studio uppercase tracking-[0.2em] text-white/45 mb-4">
-                        {lyrics.synced ? 'Paroles synchronisées (.lrc)' : 'Paroles locales'}
+                        {lyrics.synced ? 'Paroles synchronisées' : 'Paroles locales'}
                       </div>
                       {lyrics.lines.map((line, i) => {
                         const isActive = lyrics.synced && i === activeLyricIdx;

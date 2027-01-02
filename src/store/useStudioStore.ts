@@ -120,6 +120,10 @@ interface StudioState {
   downloadUrlInput: string;
   downloadInspecting: boolean;
   downloadInspectResult: MediaInspectResult | null;
+  downloadCustomTitle: string;
+  downloadTrimEnabled: boolean;
+  downloadTrimStartSec: number;
+  downloadTrimEndSec: number;
   downloadMode: DownloadMode;
   downloadVideoQuality: string;
   downloadAudioFormat: DownloadAudioFormat;
@@ -231,6 +235,10 @@ interface StudioState {
 
   // Downloader Controls (persisted across tab switches & restarts)
   setDownloadUrlInput: (url: string) => void;
+  setDownloadCustomTitle: (title: string) => void;
+  resetDownloadCustomTitle: () => void;
+  setDownloadTrimEnabled: (enabled: boolean) => void;
+  setDownloadTrimRange: (startSec: number, endSec: number) => void;
   setDownloadMode: (mode: DownloadMode) => void;
   setDownloadVideoQuality: (q: string) => void;
   setDownloadAudioFormat: (fmt: DownloadAudioFormat) => void;
@@ -401,6 +409,10 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   downloadUrlInput: '',
   downloadInspecting: false,
   downloadInspectResult: null,
+  downloadCustomTitle: '',
+  downloadTrimEnabled: false,
+  downloadTrimStartSec: 0,
+  downloadTrimEndSec: 30,
   downloadMode: 'video',
   downloadVideoQuality: '1080',
   downloadAudioFormat: typeof window !== 'undefined' && Boolean(window.GoatexAndroid) ? 'm4a' : 'mp3',
@@ -635,7 +647,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     await getPlatform().rollbackOta();
     get().addToast({
       title: 'Version intégrée restaurée',
-      detail: 'GOATEX MUSIC recharge le bundle d’origine.',
+      detail: 'GOATEX MUSIC recharge la version d’origine.',
       tone: 'info',
     });
   },
@@ -1442,6 +1454,29 @@ export const useStudioStore = create<StudioState>((set, get) => ({
 
   // Downloader Actions
   setDownloadUrlInput: (url) => set({ downloadUrlInput: url }),
+  setDownloadCustomTitle: (title) => set({ downloadCustomTitle: title }),
+  resetDownloadCustomTitle: () =>
+    set((s) => ({
+      downloadCustomTitle: s.downloadInspectResult?.title || '',
+    })),
+  setDownloadTrimEnabled: (enabled) => set({ downloadTrimEnabled: enabled }),
+  setDownloadTrimRange: (startSec, endSec) =>
+    set((s) => {
+      const maxDur =
+        s.downloadInspectResult?.duration && s.downloadInspectResult.duration > 0
+          ? s.downloadInspectResult.duration
+          : Number.POSITIVE_INFINITY;
+      const safeStart = clamp(Number.isFinite(startSec) ? startSec : 0, 0, Math.max(0, maxDur - 1));
+      const safeEnd = clamp(
+        Number.isFinite(endSec) ? endSec : safeStart + 10,
+        safeStart + 1,
+        maxDur
+      );
+      return {
+        downloadTrimStartSec: safeStart,
+        downloadTrimEndSec: safeEnd,
+      };
+    }),
   setDownloadMode: (mode) => set({ downloadMode: mode }),
   setDownloadVideoQuality: (q) => set({ downloadVideoQuality: q }),
   setDownloadAudioFormat: (fmt) => set({ downloadAudioFormat: fmt }),
@@ -1455,7 +1490,14 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     const s = get();
     const cleaned = (explicitUrl ?? s.downloadUrlInput).trim();
     if (!cleaned || s.downloadInspecting) return;
-    set({ downloadInspecting: true, downloadInspectResult: null });
+    set({
+      downloadInspecting: true,
+      downloadInspectResult: null,
+      downloadCustomTitle: '',
+      downloadTrimEnabled: false,
+      downloadTrimStartSec: 0,
+      downloadTrimEndSec: 30,
+    });
     const res = await getPlatform().inspectMediaUrl(cleaned);
     let nextQuality = get().downloadVideoQuality;
     if (res.success && res.videoHeights && res.videoHeights.length > 0) {
@@ -1463,10 +1505,15 @@ export const useStudioStore = create<StudioState>((set, get) => ({
         ? '1080'
         : String(res.videoHeights[0]);
     }
+    const maxSec = res.success && res.duration && res.duration > 0 ? Math.max(1, Math.floor(res.duration)) : 30;
     set({
       downloadInspecting: false,
       downloadInspectResult: res,
       downloadVideoQuality: nextQuality,
+      downloadCustomTitle: res.success ? res.title || '' : '',
+      downloadTrimEnabled: false,
+      downloadTrimStartSec: 0,
+      downloadTrimEndSec: maxSec,
     });
   },
 
@@ -1476,17 +1523,31 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     if (!inspect?.success) return;
 
     const jobId = `dl_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-    const badge =
+    const customTitle = s.downloadCustomTitle.trim() || inspect.title || 'Téléchargement GOATEX';
+    const maxDur =
+      inspect.duration && inspect.duration > 0 ? inspect.duration : Number.POSITIVE_INFINITY;
+    const trimStart = Math.max(
+      0,
+      Number.isFinite(s.downloadTrimStartSec) ? s.downloadTrimStartSec : 0
+    );
+    const rawEnd = Number.isFinite(s.downloadTrimEndSec) ? s.downloadTrimEndSec : trimStart + 30;
+    const trimEnd = Math.min(maxDur, Math.max(trimStart + 1, rawEnd));
+    const trimActive = Boolean(s.downloadTrimEnabled && trimEnd > trimStart + 0.5);
+
+    const baseBadge =
       s.downloadMode === 'video'
         ? s.downloadVideoQuality === 'best'
           ? 'MP4 Max'
           : `MP4 ${s.downloadVideoQuality}p`
         : s.downloadAudioFormat.toUpperCase();
+    const badge = trimActive
+      ? `${baseBadge} • ${formatTime(trimStart)}–${formatTime(trimEnd)}`
+      : baseBadge;
 
     const newRecord: DownloadRecord = {
       jobId,
       url: inspect.url,
-      title: inspect.title || 'Téléchargement GOATEX',
+      title: customTitle,
       uploader: inspect.uploader,
       extractor: inspect.extractor,
       mode: s.downloadMode,
@@ -1494,8 +1555,11 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       status: 'preparing',
       percent: 1,
       detail: 'Démarrage du téléchargement…',
-      duration: inspect.duration,
+      duration: trimActive ? Math.max(1, trimEnd - trimStart) : inspect.duration,
       thumbnailDataUrl: inspect.thumbnailDataUrl,
+      trimEnabled: trimActive,
+      trimStartSec: trimActive ? trimStart : undefined,
+      trimEndSec: trimActive ? trimEnd : undefined,
       createdAt: Date.now(),
     };
 
@@ -1511,9 +1575,12 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       videoQuality: s.downloadVideoQuality,
       audioFormat: s.downloadAudioFormat,
       outputDir: s.downloadDir || undefined,
-      title: inspect.title,
+      title: customTitle,
       thumbnailDataUrl: inspect.thumbnailDataUrl,
       badge,
+      trimEnabled: trimActive,
+      trimStartSec: trimActive ? trimStart : undefined,
+      trimEndSec: trimActive ? trimEnd : undefined,
     });
     applyDownloadProgressEvent(res, get, set);
   },
@@ -1696,7 +1763,12 @@ function applyDownloadProgressEvent(
             fileSize: ev.track?.fileSize ?? d.fileSize,
             duration: ev.track?.duration ?? d.duration,
             thumbnailDataUrl: ev.track?.coverDataUrl || d.thumbnailDataUrl,
-            badge: d.mode === 'audio' && ev.track?.format ? ev.track.format : d.badge,
+            badge:
+              d.mode === 'audio' && ev.track?.format
+                ? d.trimEnabled && d.trimStartSec !== undefined && d.trimEndSec !== undefined
+                  ? `${ev.track.format} • ${formatTime(d.trimStartSec)}–${formatTime(d.trimEndSec)}`
+                  : ev.track.format
+                : d.badge,
             error: ev.error,
             completedAt: terminal ? d.completedAt || Date.now() : d.completedAt,
           }

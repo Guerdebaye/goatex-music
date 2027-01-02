@@ -1,11 +1,15 @@
 package com.goatex.music;
 
+import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.media.AudioFormat;
 import android.media.MediaCodec;
+import android.media.MediaCodecInfo;
 import android.media.MediaExtractor;
 import android.media.MediaFormat;
 import android.media.MediaMuxer;
+import android.net.Uri;
 import android.util.Base64;
 
 import org.json.JSONArray;
@@ -21,6 +25,7 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.net.URLEncoder;
 import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -39,8 +44,8 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * Pure Android native media inspector & downloader (YouTube Innertube, TikTok, Facebook, Direct/OG)
- * with parallel adaptive Video+Audio download & hardware MediaMuxer MP4/M4A creation.
+ * Pure Android native media inspector, downloader, and interval trimmer
+ * (YouTube, TikTok, Facebook, direct media links) using hardware MediaExtractor & MediaMuxer.
  */
 final class MediaDownloaderEngine {
 
@@ -63,10 +68,11 @@ final class MediaDownloaderEngine {
         String thumbnailUrl;
         String thumbnailDataUrl;
         List<Integer> heights = new ArrayList<>();
-        // height -> video-only H.264 stream (YouTube) or direct muxed video
         TreeMap<Integer, String> adaptiveVideoByHeight = new TreeMap<>(Collections.reverseOrder());
         String adaptiveAudioUrl;
         TreeMap<Integer, String> muxedVideoByHeight = new TreeMap<>(Collections.reverseOrder());
+        TreeMap<Integer, Long> formatSizeByHeight = new TreeMap<>();
+        long audioEstimatedBytes = 0L;
         String directVideoUrl;
         String directAudioUrl;
         String audioExtension = "m4a";
@@ -136,7 +142,7 @@ final class MediaDownloaderEngine {
             if (resolved == null) {
                 out.put("success", false);
                 out.put("url", validUrl);
-                out.put("error", "Impossible d’extraire cette vidéo ou ce son depuis ce lien.");
+                out.put("error", "Impossible d’analyser ce lien pour le moment.");
                 return out;
             }
 
@@ -151,7 +157,7 @@ final class MediaDownloaderEngine {
             try {
                 out.put("success", false);
                 out.put("url", rawUrl != null ? rawUrl : "");
-                out.put("error", e.getMessage() != null ? e.getMessage() : "Erreur d’analyse du lien.");
+                out.put("error", e.getMessage() != null ? e.getMessage() : "Impossible d’analyser ce lien.");
             } catch (Exception ignored) {
             }
             return out;
@@ -160,11 +166,7 @@ final class MediaDownloaderEngine {
 
     DownloadOutcome executeDownload(
             String jobId,
-            String rawUrl,
-            String mode,
-            String videoQuality,
-            String audioFormat,
-            String hintTitle,
+            String optionsJson,
             File workDir,
             ExecutorService pool,
             ProgressListener listener
@@ -174,13 +176,25 @@ final class MediaDownloaderEngine {
         canceledJobs.put(jobId, cancelFlag);
 
         try {
+            JSONObject opts = new JSONObject(optionsJson);
+            String rawUrl = opts.optString("url", "");
+            String mode = opts.optString("mode", "video");
+            String videoQuality = opts.optString("videoQuality", "1080");
+            String hintTitle = opts.optString("title", "");
+            boolean trimEnabled = opts.optBoolean("trimEnabled", false);
+            double trimStartSec = Math.max(0.0, opts.optDouble("trimStartSec", 0.0));
+            double trimEndSec = opts.optDouble("trimEndSec", 0.0);
+            boolean trimActive = trimEnabled && Double.isFinite(trimEndSec) && trimEndSec > trimStartSec + 0.5;
+            long startUs = (long) (trimStartSec * 1_000_000.0);
+            long endUs = (long) (trimEndSec * 1_000_000.0);
+
             String validUrl = extractValidHttpUrl(rawUrl);
             if (validUrl == null) {
-                outcome.error = "Lien URL invalide.";
+                outcome.error = "Lien invalide.";
                 return outcome;
             }
 
-            listener.onProgress("preparing", 2, null, null, "Connexion au flux média…");
+            listener.onProgress("preparing", 2, null, null, "Connexion au média…");
 
             ResolvedStream stream = inspectCache.get(validUrl);
             if (stream == null || stream.expiresAt <= System.currentTimeMillis()) {
@@ -191,25 +205,23 @@ final class MediaDownloaderEngine {
                 }
             }
             if (stream == null) {
-                outcome.error = "Lien non reconnu ou flux protégé.";
+                outcome.error = "Lien non reconnu ou contenu protégé.";
                 return outcome;
             }
 
-            String finalTitle = (hintTitle != null && !hintTitle.trim().isEmpty()) ? hintTitle.trim() : stream.title;
+            String finalTitle = !hintTitle.trim().isEmpty() ? hintTitle.trim() : stream.title;
             outcome.title = finalTitle;
             outcome.uploader = stream.uploader;
             String ua = stream.requestUserAgent != null ? stream.requestUserAgent : CHROME_UA;
-
             boolean isAudioOnly = "audio".equalsIgnoreCase(mode);
 
             if (isAudioOnly) {
-                // 1. Direct audio stream available (YouTube M4A 140 or TikTok MP3 or Direct Audio)
-                if (stream.directAudioUrl != null || stream.adaptiveAudioUrl != null) {
-                    String aUrl = stream.directAudioUrl != null ? stream.directAudioUrl : stream.adaptiveAudioUrl;
+                String aUrl = stream.directAudioUrl != null ? stream.directAudioUrl : stream.adaptiveAudioUrl;
+                if (aUrl != null) {
                     String ext = stream.directAudioUrl != null ? stream.audioExtension : "m4a";
                     File rawAudio = new File(workDir, "dl_aud_" + jobId + "." + ext);
                     downloadSingleToFile(aUrl, rawAudio, ua, cancelFlag, (rec, tot, bps) -> {
-                        int pct = tot > 0 ? Math.min(95, Math.max(5, (int) ((rec * 90L) / tot) + 5)) : 45;
+                        int pct = tot > 0 ? Math.min(92, Math.max(5, (int) ((rec * 88L) / tot) + 4)) : 45;
                         listener.onProgress("downloading", pct, formatSpeed(bps), formatEta(rec, tot, bps), "Téléchargement audio…");
                     });
                     if (cancelFlag.get()) {
@@ -217,6 +229,23 @@ final class MediaDownloaderEngine {
                         rawAudio.delete();
                         return outcome;
                     }
+
+                    if (trimActive) {
+                        listener.onProgress("processing", 94, null, null, "Découpage du passage audio…");
+                        File trimmedM4a = new File(workDir, "dl_trim_aud_" + jobId + ".m4a");
+                        if ("m4a".equals(ext) || "mp4".equals(ext)) {
+                            trimMediaFile(rawAudio, trimmedM4a, startUs, endUs, false);
+                        } else {
+                            transcodeAudioRangeToM4a(rawAudio, trimmedM4a, startUs, endUs);
+                        }
+                        rawAudio.delete();
+                        outcome.success = true;
+                        outcome.tempMediaFile = trimmedM4a;
+                        outcome.ext = "m4a";
+                        outcome.mimeType = "audio/mp4";
+                        return outcome;
+                    }
+
                     outcome.success = true;
                     outcome.tempMediaFile = rawAudio;
                     outcome.ext = ext;
@@ -224,26 +253,27 @@ final class MediaDownloaderEngine {
                     return outcome;
                 }
 
-                // 2. Video-only source (e.g. Facebook MP4) -> download MP4 & strip audio track natively via MediaMuxer
+                // Video source only -> extract audio track (+ optional trim range) directly to M4A
                 String vUrl = stream.directVideoUrl != null ? stream.directVideoUrl
                         : (!stream.muxedVideoByHeight.isEmpty() ? stream.muxedVideoByHeight.firstEntry().getValue() : null);
                 if (vUrl == null) {
-                    outcome.error = "Flux audio introuvable pour ce lien.";
+                    outcome.error = "Audio introuvable pour ce lien.";
                     return outcome;
                 }
                 File tmpVid = new File(workDir, "dl_src_" + jobId + ".mp4");
                 File outM4a = new File(workDir, "dl_ext_" + jobId + ".m4a");
                 downloadSingleToFile(vUrl, tmpVid, ua, cancelFlag, (rec, tot, bps) -> {
                     int pct = tot > 0 ? Math.min(86, Math.max(5, (int) ((rec * 82L) / tot) + 4)) : 40;
-                    listener.onProgress("downloading", pct, formatSpeed(bps), formatEta(rec, tot, bps), "Récupération du flux audio…");
+                    listener.onProgress("downloading", pct, formatSpeed(bps), formatEta(rec, tot, bps), "Récupération de l’audio…");
                 });
                 if (cancelFlag.get()) {
                     outcome.canceled = true;
                     tmpVid.delete();
                     return outcome;
                 }
-                listener.onProgress("processing", 92, null, null, "Extraction de la piste audio (Android Natif)…");
-                extractAudioTrackToM4a(tmpVid, outM4a);
+                listener.onProgress("processing", 92, null, null,
+                        trimActive ? "Découpage du passage audio…" : "Extraction de la musique…");
+                trimMediaFile(tmpVid, outM4a, trimActive ? startUs : 0L, trimActive ? endUs : Long.MAX_VALUE, false);
                 tmpVid.delete();
                 outcome.success = true;
                 outcome.tempMediaFile = outM4a;
@@ -263,8 +293,9 @@ final class MediaDownloaderEngine {
             } catch (Exception ignored) {
             }
 
-            // Case A: Adaptive H.264 video + M4A audio (YouTube HD 1080p/720p/480p) -> parallel download + MediaMuxer!
             String adaptVidUrl = pickBestForHeight(stream.adaptiveVideoByHeight, maxH);
+            File fullVideoFile = null;
+
             if (adaptVidUrl != null && stream.adaptiveAudioUrl != null) {
                 File tmpV = new File(workDir, "dl_v_" + jobId + ".mp4");
                 File tmpA = new File(workDir, "dl_a_" + jobId + ".m4a");
@@ -307,16 +338,11 @@ final class MediaDownloaderEngine {
                         return outcome;
                     }
 
-                    listener.onProgress("processing", 93, null, null, "Assemblage Vidéo + Audio (MP4)…");
+                    listener.onProgress("processing", 90, null, null, "Assemblage de la vidéo…");
                     muxVideoAndAudio(tmpV, tmpA, muxed);
                     tmpV.delete();
                     tmpA.delete();
-
-                    outcome.success = true;
-                    outcome.tempMediaFile = muxed;
-                    outcome.ext = "mp4";
-                    outcome.mimeType = "video/mp4";
-                    return outcome;
+                    fullVideoFile = muxed;
                 } catch (Exception muxOrNetErr) {
                     tmpV.delete();
                     tmpA.delete();
@@ -325,32 +351,43 @@ final class MediaDownloaderEngine {
                         outcome.canceled = true;
                         return outcome;
                     }
-                    // Fallback seamlessly to single muxed MP4 format if available
                     if (stream.muxedVideoByHeight.isEmpty() && stream.directVideoUrl == null) {
                         throw muxOrNetErr;
                     }
                 }
             }
 
-            // Case B: Single direct MP4 file (TikTok, Facebook, YouTube itag 18 fallback, Direct/OG)
-            String directVid = pickBestForHeight(stream.muxedVideoByHeight, maxH);
-            if (directVid == null) directVid = stream.directVideoUrl;
-            if (directVid == null) {
-                outcome.error = "Flux vidéo MP4 introuvable.";
-                return outcome;
+            if (fullVideoFile == null) {
+                String directVid = pickBestForHeight(stream.muxedVideoByHeight, maxH);
+                if (directVid == null) directVid = stream.directVideoUrl;
+                if (directVid == null) {
+                    outcome.error = "Vidéo introuvable pour ce lien.";
+                    return outcome;
+                }
+                File tmpOut = new File(workDir, "dl_mp4_" + jobId + ".mp4");
+                downloadSingleToFile(directVid, tmpOut, ua, cancelFlag, (rec, tot, bps) -> {
+                    int pct = tot > 0 ? Math.min(92, Math.max(5, (int) ((rec * 88L) / tot) + 4)) : 45;
+                    listener.onProgress("downloading", pct, formatSpeed(bps), formatEta(rec, tot, bps), "Téléchargement de la vidéo…");
+                });
+                if (cancelFlag.get()) {
+                    outcome.canceled = true;
+                    tmpOut.delete();
+                    return outcome;
+                }
+                fullVideoFile = tmpOut;
             }
-            File tmpOut = new File(workDir, "dl_mp4_" + jobId + ".mp4");
-            downloadSingleToFile(directVid, tmpOut, ua, cancelFlag, (rec, tot, bps) -> {
-                int pct = tot > 0 ? Math.min(95, Math.max(5, (int) ((rec * 90L) / tot) + 5)) : 45;
-                listener.onProgress("downloading", pct, formatSpeed(bps), formatEta(rec, tot, bps), "Téléchargement vidéo MP4…");
-            });
-            if (cancelFlag.get()) {
-                outcome.canceled = true;
-                tmpOut.delete();
-                return outcome;
+
+            if (trimActive) {
+                listener.onProgress("processing", 95, null, null, "Découpage du passage vidéo…");
+                File trimmedOut = new File(workDir, "dl_trim_" + jobId + ".mp4");
+                trimMediaFile(fullVideoFile, trimmedOut, startUs, endUs, true);
+                fullVideoFile.delete();
+                outcome.tempMediaFile = trimmedOut;
+            } else {
+                outcome.tempMediaFile = fullVideoFile;
             }
+
             outcome.success = true;
-            outcome.tempMediaFile = tmpOut;
             outcome.ext = "mp4";
             outcome.mimeType = "video/mp4";
             return outcome;
@@ -359,11 +396,289 @@ final class MediaDownloaderEngine {
             if (cancelFlag.get()) {
                 outcome.canceled = true;
             } else {
-                outcome.error = e.getMessage() != null ? e.getMessage() : "Téléchargement échoué.";
+                outcome.error = e.getMessage() != null ? e.getMessage() : "Téléchargement impossible.";
             }
             return outcome;
         } finally {
             canceledJobs.remove(jobId);
+        }
+    }
+
+    static void trimUriToMp4(Context ctx, String uriStr, File dstMp4, long startUs, long endUs) throws IOException {
+        MediaExtractor exV = new MediaExtractor();
+        MediaExtractor exA = new MediaExtractor();
+        MediaMuxer muxer = null;
+        try {
+            if (uriStr.startsWith("content://") || uriStr.startsWith("file://")) {
+                exV.setDataSource(ctx, Uri.parse(uriStr), null);
+                exA.setDataSource(ctx, Uri.parse(uriStr), null);
+            } else {
+                exV.setDataSource(uriStr);
+                exA.setDataSource(uriStr);
+            }
+            muxTrimmedExtractors(exV, exA, dstMp4, startUs, endUs, true);
+        } finally {
+            if (muxer != null) {
+                try {
+                    muxer.release();
+                } catch (Exception ignored) {
+                }
+            }
+            try {
+                exV.release();
+            } catch (Exception ignored) {
+            }
+            try {
+                exA.release();
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
+    static void trimMediaFile(File srcFile, File dstFile, long startUs, long endUs, boolean includeVideo) throws IOException {
+        MediaExtractor exV = includeVideo ? new MediaExtractor() : null;
+        MediaExtractor exA = new MediaExtractor();
+        try {
+            if (exV != null) exV.setDataSource(srcFile.getAbsolutePath());
+            exA.setDataSource(srcFile.getAbsolutePath());
+            muxTrimmedExtractors(exV, exA, dstFile, startUs, endUs, includeVideo);
+        } finally {
+            if (exV != null) {
+                try {
+                    exV.release();
+                } catch (Exception ignored) {
+                }
+            }
+            try {
+                exA.release();
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
+    private static void muxTrimmedExtractors(
+            MediaExtractor exV,
+            MediaExtractor exA,
+            File dstFile,
+            long startUs,
+            long endUs,
+            boolean includeVideo
+    ) throws IOException {
+        MediaMuxer muxer = null;
+        try {
+            int vIdx = (includeVideo && exV != null) ? findTrack(exV, "video/") : -1;
+            int aIdx = findTrack(exA, "audio/");
+            if (vIdx < 0 && aIdx < 0) throw new IOException("Aucune piste lisible trouvée");
+
+            muxer = new MediaMuxer(dstFile.getAbsolutePath(), MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4);
+            int muxV = vIdx >= 0 ? muxer.addTrack(exV.getTrackFormat(vIdx)) : -1;
+            int muxA = aIdx >= 0 ? muxer.addTrack(exA.getTrackFormat(aIdx)) : -1;
+            muxer.start();
+
+            long actualStartUs = Math.max(0L, startUs);
+            if (vIdx >= 0 && exV != null) {
+                exV.selectTrack(vIdx);
+                if (actualStartUs > 0) exV.seekTo(actualStartUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC);
+                long sampleTs = exV.getSampleTime();
+                if (sampleTs >= 0 && sampleTs < actualStartUs) actualStartUs = sampleTs;
+            }
+            if (aIdx >= 0) {
+                exA.selectTrack(aIdx);
+                if (actualStartUs > 0) exA.seekTo(actualStartUs, MediaExtractor.SEEK_TO_CLOSEST_SYNC);
+            }
+
+            if (vIdx >= 0 && exV != null) {
+                copyExtractorTrackRange(exV, muxer, muxV, actualStartUs, endUs);
+            }
+            if (aIdx >= 0) {
+                copyExtractorTrackRange(exA, muxer, muxA, actualStartUs, endUs);
+            }
+            muxer.stop();
+        } finally {
+            if (muxer != null) {
+                try {
+                    muxer.release();
+                } catch (Exception ignored) {
+                }
+            }
+        }
+    }
+
+    private static void copyExtractorTrackRange(
+            MediaExtractor ex,
+            MediaMuxer muxer,
+            int muxTrackIdx,
+            long baseUs,
+            long endUs
+    ) {
+        ByteBuffer buf = ByteBuffer.allocateDirect(512 * 1024);
+        MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
+        long lastPts = -1L;
+        while (true) {
+            buf.clear();
+            int sz = ex.readSampleData(buf, 0);
+            if (sz < 0) break;
+            long sampleUs = ex.getSampleTime();
+            if (endUs < Long.MAX_VALUE && sampleUs > endUs) break;
+
+            long pts = Math.max(0L, sampleUs - baseUs);
+            if (pts <= lastPts) pts = lastPts + 1L;
+            lastPts = pts;
+
+            info.offset = 0;
+            info.size = sz;
+            info.presentationTimeUs = pts;
+            int sampleFlags = ex.getSampleFlags();
+            int codecFlags = 0;
+            if ((sampleFlags & MediaExtractor.SAMPLE_FLAG_SYNC) != 0) {
+                codecFlags |= MediaCodec.BUFFER_FLAG_KEY_FRAME;
+            }
+            if ((sampleFlags & MediaExtractor.SAMPLE_FLAG_PARTIAL_FRAME) != 0) {
+                codecFlags |= MediaCodec.BUFFER_FLAG_PARTIAL_FRAME;
+            }
+            info.flags = codecFlags;
+            buf.limit(sz);
+            muxer.writeSampleData(muxTrackIdx, buf, info);
+            ex.advance();
+        }
+    }
+
+    private static void transcodeAudioRangeToM4a(File srcFile, File dstM4a, long startUs, long endUs) throws IOException {
+        MediaExtractor ex = new MediaExtractor();
+        MediaCodec dec = null;
+        MediaCodec enc = null;
+        MediaMuxer muxer = null;
+        try {
+            ex.setDataSource(srcFile.getAbsolutePath());
+            int aIdx = findTrack(ex, "audio/");
+            if (aIdx < 0) throw new IOException("Audio introuvable");
+            ex.selectTrack(aIdx);
+            MediaFormat inFmt = ex.getTrackFormat(aIdx);
+            String inMime = inFmt.getString(MediaFormat.KEY_MIME);
+            if (inMime == null) throw new IOException("Format audio inconnu");
+
+            if ("audio/mp4a-latm".equalsIgnoreCase(inMime)) {
+                ex.release();
+                ex = null;
+                trimMediaFile(srcFile, dstM4a, startUs, endUs, false);
+                return;
+            }
+
+            if (startUs > 0) ex.seekTo(Math.max(0L, startUs - 100_000L), MediaExtractor.SEEK_TO_PREVIOUS_SYNC);
+
+            int sampleRate = inFmt.containsKey(MediaFormat.KEY_SAMPLE_RATE) ? inFmt.getInteger(MediaFormat.KEY_SAMPLE_RATE) : 44100;
+            int channels = Math.min(2, inFmt.containsKey(MediaFormat.KEY_CHANNEL_COUNT) ? Math.max(1, inFmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT)) : 2);
+            int pcmEncoding = AudioFormat.ENCODING_PCM_16BIT;
+
+            dec = MediaCodec.createDecoderByType(inMime);
+            dec.configure(inFmt, null, null, 0);
+            dec.start();
+
+            MediaFormat encFmt = MediaFormat.createAudioFormat("audio/mp4a-latm", sampleRate, channels);
+            encFmt.setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC);
+            encFmt.setInteger(MediaFormat.KEY_BIT_RATE, 192_000);
+            enc = MediaCodec.createEncoderByType("audio/mp4a-latm");
+            enc.configure(encFmt, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
+            enc.start();
+
+            muxer = new MediaMuxer(dstM4a.getAbsolutePath(), MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4);
+            int muxTrack = -1;
+            boolean muxStarted = false;
+
+            MediaCodec.BufferInfo decInfo = new MediaCodec.BufferInfo();
+            MediaCodec.BufferInfo encInfo = new MediaCodec.BufferInfo();
+            boolean exDone = false;
+            boolean decDone = false;
+            boolean encDone = false;
+            long lastEncPts = 0L;
+            long pcmSampleCount = 0L;
+
+            while (!encDone) {
+                if (!exDone) {
+                    int inIdx = dec.dequeueInputBuffer(5000);
+                    if (inIdx >= 0) {
+                        ByteBuffer inBuf = dec.getInputBuffer(inIdx);
+                        int sz = inBuf != null ? ex.readSampleData(inBuf, 0) : -1;
+                        long pts = ex.getSampleTime();
+                        if (sz < 0 || pts > endUs + 50_000L) {
+                            dec.queueInputBuffer(inIdx, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM);
+                            exDone = true;
+                        } else {
+                            dec.queueInputBuffer(inIdx, 0, sz, pts, 0);
+                            ex.advance();
+                        }
+                    }
+                }
+
+                if (!decDone) {
+                    int decOut = dec.dequeueOutputBuffer(decInfo, 5000);
+                    if (decOut == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                        MediaFormat of = dec.getOutputFormat();
+                        if (of.containsKey(MediaFormat.KEY_SAMPLE_RATE)) sampleRate = of.getInteger(MediaFormat.KEY_SAMPLE_RATE);
+                        if (of.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) channels = of.getInteger(MediaFormat.KEY_CHANNEL_COUNT);
+                    } else if (decOut >= 0) {
+                        ByteBuffer pcmBuf = dec.getOutputBuffer(decOut);
+                        boolean eos = (decInfo.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0;
+                        if (pcmBuf != null && decInfo.size > 0 && decInfo.presentationTimeUs >= startUs && decInfo.presentationTimeUs <= endUs) {
+                            pcmBuf.position(decInfo.offset);
+                            pcmBuf.limit(decInfo.offset + decInfo.size);
+                            while (pcmBuf.hasRemaining()) {
+                                int encIn = enc.dequeueInputBuffer(10000);
+                                if (encIn >= 0) {
+                                    ByteBuffer dst = enc.getInputBuffer(encIn);
+                                    if (dst != null) {
+                                        dst.clear();
+                                        int take = Math.min(dst.remaining(), pcmBuf.remaining());
+                                        int oldLim = pcmBuf.limit();
+                                        pcmBuf.limit(pcmBuf.position() + take);
+                                        dst.put(pcmBuf);
+                                        pcmBuf.limit(oldLim);
+                                        long ptsUs = (pcmSampleCount * 1_000_000L) / Math.max(1, sampleRate);
+                                        pcmSampleCount += take / Math.max(1, channels * 2);
+                                        enc.queueInputBuffer(encIn, 0, take, ptsUs, 0);
+                                    }
+                                }
+                            }
+                        }
+                        dec.releaseOutputBuffer(decOut, false);
+                        if (eos) {
+                            int encIn = enc.dequeueInputBuffer(10000);
+                            if (encIn >= 0) {
+                                long ptsUs = (pcmSampleCount * 1_000_000L) / Math.max(1, sampleRate);
+                                enc.queueInputBuffer(encIn, 0, 0, ptsUs, MediaCodec.BUFFER_FLAG_END_OF_STREAM);
+                            }
+                            decDone = true;
+                        }
+                    }
+                }
+
+                int encOut = enc.dequeueOutputBuffer(encInfo, 5000);
+                if (encOut == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                    if (!muxStarted) {
+                        muxTrack = muxer.addTrack(enc.getOutputFormat());
+                        muxer.start();
+                        muxStarted = true;
+                    }
+                } else if (encOut >= 0) {
+                    ByteBuffer outBuf = enc.getOutputBuffer(encOut);
+                    boolean isCfg = (encInfo.flags & MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0;
+                    if (!isCfg && muxStarted && outBuf != null && encInfo.size > 0) {
+                        outBuf.position(encInfo.offset);
+                        outBuf.limit(encInfo.offset + encInfo.size);
+                        if (encInfo.presentationTimeUs < lastEncPts) encInfo.presentationTimeUs = lastEncPts + 1L;
+                        lastEncPts = encInfo.presentationTimeUs;
+                        muxer.writeSampleData(muxTrack, outBuf, encInfo);
+                    }
+                    enc.releaseOutputBuffer(encOut, false);
+                    if ((encInfo.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) encDone = true;
+                }
+            }
+            if (muxStarted) muxer.stop();
+        } finally {
+            if (muxer != null) try { muxer.release(); } catch (Exception ignored) {}
+            if (enc != null) try { enc.stop(); enc.release(); } catch (Exception ignored) {}
+            if (dec != null) try { dec.stop(); dec.release(); } catch (Exception ignored) {}
+            if (ex != null) try { ex.release(); } catch (Exception ignored) {}
         }
     }
 
@@ -374,8 +689,7 @@ final class MediaDownloaderEngine {
         if (r != null) return r;
         r = resolveFacebook(validUrl);
         if (r != null) return r;
-        r = resolveDirectOrOpenGraph(validUrl);
-        return r;
+        return resolveDirectOrOpenGraph(validUrl);
     }
 
     private ResolvedStream resolveYouTube(String url) {
@@ -438,6 +752,49 @@ final class MediaDownloaderEngine {
             }
 
             Set<Integer> heightSet = new HashSet<>();
+            JSONArray adaptive = sd.optJSONArray("adaptiveFormats");
+            int bestAudioBr = -1;
+            long audioBytes = 0L;
+            if (adaptive != null) {
+                for (int i = 0; i < adaptive.length(); i++) {
+                    JSONObject f = adaptive.optJSONObject(i);
+                    if (f == null) continue;
+                    String fUrl = f.optString("url", "");
+                    String mime = f.optString("mimeType", "");
+                    if (fUrl.isEmpty()) continue;
+
+                    if (mime.startsWith("audio/mp4")) {
+                        int br = f.optInt("bitrate", 0);
+                        int itag = f.optInt("itag", 0);
+                        long cl = parseLongSafe(f.optString("contentLength", ""));
+                        if (cl <= 0 && rs.duration > 0 && br > 0) cl = Math.round((br * rs.duration) / 8.0);
+                        if (itag == 140 || br > bestAudioBr) {
+                            bestAudioBr = (itag == 140) ? Integer.MAX_VALUE : br;
+                            rs.adaptiveAudioUrl = fUrl;
+                            if (cl > 0) audioBytes = cl;
+                        }
+                    }
+                }
+                rs.audioEstimatedBytes = audioBytes;
+
+                for (int i = 0; i < adaptive.length(); i++) {
+                    JSONObject f = adaptive.optJSONObject(i);
+                    if (f == null) continue;
+                    String fUrl = f.optString("url", "");
+                    String mime = f.optString("mimeType", "");
+                    if (fUrl.isEmpty() || !mime.startsWith("video/mp4") || !mime.contains("avc1")) continue;
+                    int h = normalizeHeight(f.optInt("height", 0));
+                    if (h > 0 && !rs.adaptiveVideoByHeight.containsKey(h)) {
+                        rs.adaptiveVideoByHeight.put(h, fUrl);
+                        heightSet.add(h);
+                        long cl = parseLongSafe(f.optString("contentLength", ""));
+                        int br = f.optInt("bitrate", 0);
+                        if (cl <= 0 && rs.duration > 0 && br > 0) cl = Math.round((br * rs.duration) / 8.0);
+                        if (cl > 0) rs.formatSizeByHeight.put(h, cl + audioBytes);
+                    }
+                }
+            }
+
             JSONArray formats = sd.optJSONArray("formats");
             if (formats != null) {
                 for (int i = 0; i < formats.length(); i++) {
@@ -449,32 +806,9 @@ final class MediaDownloaderEngine {
                     if (!fUrl.isEmpty() && mime.startsWith("video/mp4") && h > 0) {
                         rs.muxedVideoByHeight.put(h, fUrl);
                         heightSet.add(h);
-                    }
-                }
-            }
-
-            JSONArray adaptive = sd.optJSONArray("adaptiveFormats");
-            int bestAudioBr = -1;
-            if (adaptive != null) {
-                for (int i = 0; i < adaptive.length(); i++) {
-                    JSONObject f = adaptive.optJSONObject(i);
-                    if (f == null) continue;
-                    String fUrl = f.optString("url", "");
-                    String mime = f.optString("mimeType", "");
-                    if (fUrl.isEmpty()) continue;
-
-                    if (mime.startsWith("video/mp4") && mime.contains("avc1")) {
-                        int h = normalizeHeight(f.optInt("height", 0));
-                        if (h > 0 && !rs.adaptiveVideoByHeight.containsKey(h)) {
-                            rs.adaptiveVideoByHeight.put(h, fUrl);
-                            heightSet.add(h);
-                        }
-                    } else if (mime.startsWith("audio/mp4")) {
-                        int br = f.optInt("bitrate", 0);
-                        int itag = f.optInt("itag", 0);
-                        if (itag == 140 || br > bestAudioBr) {
-                            bestAudioBr = (itag == 140) ? Integer.MAX_VALUE : br;
-                            rs.adaptiveAudioUrl = fUrl;
+                        if (!rs.formatSizeByHeight.containsKey(h)) {
+                            long cl = parseLongSafe(f.optString("contentLength", ""));
+                            if (cl > 0) rs.formatSizeByHeight.put(h, cl);
                         }
                     }
                 }
@@ -530,17 +864,24 @@ final class MediaDownloaderEngine {
             rs.duration = d.optDouble("duration", 0);
             rs.thumbnailUrl = d.optString("cover", null);
             rs.directVideoUrl = !hd.isEmpty() ? hd : sd;
+
+            long hdSz = d.optLong("hd_size", 0L);
+            long sdSz = d.optLong("size", 0L);
             if (!hd.isEmpty()) {
                 rs.muxedVideoByHeight.put(1080, hd);
                 rs.heights.add(1080);
+                if (hdSz <= 0) hdSz = fetchContentLength(hd, CHROME_UA);
+                if (hdSz > 0) rs.formatSizeByHeight.put(1080, hdSz);
             }
             if (!sd.isEmpty()) {
                 rs.muxedVideoByHeight.put(720, sd);
                 if (!rs.heights.contains(720)) rs.heights.add(720);
+                if (sdSz > 0) rs.formatSizeByHeight.put(720, sdSz);
             }
             if (!music.isEmpty()) {
                 rs.directAudioUrl = music;
                 rs.audioExtension = "mp3";
+                rs.audioEstimatedBytes = fetchContentLength(music, CHROME_UA);
             }
             rs.requestUserAgent = CHROME_UA;
             return rs;
@@ -570,21 +911,28 @@ final class MediaDownloaderEngine {
             String title = extractMeta(html, "og:title");
             if (title == null || title.isEmpty()) title = "Vidéo Facebook";
             String thumb = extractMeta(html, "og:image");
+            Matcher dm = Pattern.compile("\"playable_duration_in_ms\"\\s*:\\s*(\\d+)").matcher(html);
+            double durSec = dm.find() ? Double.parseDouble(dm.group(1)) / 1000.0 : 0.0;
 
             ResolvedStream rs = new ResolvedStream();
             rs.canonicalUrl = url;
             rs.title = decodeHtmlEntities(title);
             rs.uploader = "Facebook";
             rs.extractor = "Facebook";
+            rs.duration = durSec;
             rs.thumbnailUrl = thumb != null ? decodeHtmlEntities(thumb) : null;
             rs.directVideoUrl = hd != null ? hd : sd;
             if (hd != null) {
                 rs.muxedVideoByHeight.put(720, hd);
                 rs.heights.add(720);
+                long sz = fetchContentLength(hd, CHROME_UA);
+                if (sz > 0) rs.formatSizeByHeight.put(720, sz);
             }
             if (sd != null) {
                 rs.muxedVideoByHeight.put(480, sd);
                 rs.heights.add(480);
+                long sz = fetchContentLength(sd, CHROME_UA);
+                if (sz > 0) rs.formatSizeByHeight.put(480, sz);
             }
             rs.requestUserAgent = CHROME_UA;
             return rs;
@@ -603,13 +951,19 @@ final class MediaDownloaderEngine {
                 rs.title = "Média direct";
                 rs.uploader = new URL(url).getHost();
                 rs.extractor = "Lien direct";
+                long sz = fetchContentLength(url, CHROME_UA);
                 if (isAudio) {
                     rs.directAudioUrl = url;
                     rs.audioExtension = low.substring(low.lastIndexOf('.') + 1);
+                    rs.audioEstimatedBytes = sz;
                 } else {
                     rs.directVideoUrl = url;
                     rs.heights.add(1080);
                     rs.heights.add(720);
+                    if (sz > 0) {
+                        rs.formatSizeByHeight.put(1080, sz);
+                        rs.formatSizeByHeight.put(720, sz);
+                    }
                 }
                 return rs;
             }
@@ -642,6 +996,8 @@ final class MediaDownloaderEngine {
             rs.directVideoUrl = decodeHtmlEntities(vid);
             rs.heights.add(720);
             rs.heights.add(480);
+            long sz = fetchContentLength(rs.directVideoUrl, CHROME_UA);
+            if (sz > 0) rs.formatSizeByHeight.put(720, sz);
             return rs;
         } catch (Exception e) {
             return null;
@@ -660,6 +1016,16 @@ final class MediaDownloaderEngine {
         JSONArray arr = new JSONArray();
         for (Integer h : rs.heights) arr.put(h);
         o.put("videoHeights", arr);
+        if (!rs.formatSizeByHeight.isEmpty()) {
+            JSONObject szObj = new JSONObject();
+            for (Map.Entry<Integer, Long> e : rs.formatSizeByHeight.entrySet()) {
+                szObj.put(String.valueOf(e.getKey()), e.getValue());
+            }
+            o.put("formatSizes", szObj);
+        }
+        if (rs.audioEstimatedBytes > 0) {
+            o.put("audioEstimatedBytes", rs.audioEstimatedBytes);
+        }
         return o;
     }
 
@@ -695,7 +1061,7 @@ final class MediaDownloaderEngine {
             }
             if (conn == null) throw new IOException("Connexion impossible");
             int status = conn.getResponseCode();
-            if (status >= 400) throw new IOException("Erreur HTTP " + status);
+            if (status >= 400) throw new IOException("Connexion impossible (" + status + ")");
 
             long total = conn.getContentLengthLong();
             long received = 0;
@@ -736,8 +1102,8 @@ final class MediaDownloaderEngine {
         if (now - prev < 240 || !lastEmit.compareAndSet(prev, now)) return;
         double elapsed = Math.max(0.25, (now - tStart) / 1000.0);
         double bps = rec / elapsed;
-        int pct = tot > 0 ? Math.min(90, Math.max(5, (int) ((rec * 86L) / tot) + 4)) : 45;
-        listener.onProgress("downloading", pct, formatSpeed(bps), formatEta(rec, tot, bps), "Téléchargement HD en parallèle…");
+        int pct = tot > 0 ? Math.min(88, Math.max(5, (int) ((rec * 84L) / tot) + 4)) : 45;
+        listener.onProgress("downloading", pct, formatSpeed(bps), formatEta(rec, tot, bps), "Téléchargement en cours…");
     }
 
     private static void muxVideoAndAudio(File videoFile, File audioFile, File outMp4) throws IOException {
@@ -750,7 +1116,7 @@ final class MediaDownloaderEngine {
 
             int vIdx = findTrack(exV, "video/");
             int aIdx = findTrack(exA, "audio/");
-            if (vIdx < 0 || aIdx < 0) throw new IOException("Pistes vidéo/audio introuvables pour assemblage MP4");
+            if (vIdx < 0 || aIdx < 0) throw new IOException("Pistes vidéo/audio introuvables");
 
             exV.selectTrack(vIdx);
             exA.selectTrack(aIdx);
@@ -760,52 +1126,13 @@ final class MediaDownloaderEngine {
             int muxA = muxer.addTrack(exA.getTrackFormat(aIdx));
             muxer.start();
 
-            copyExtractorTrack(exV, muxer, muxV);
-            copyExtractorTrack(exA, muxer, muxA);
+            copyExtractorTrackRange(exV, muxer, muxV, 0L, Long.MAX_VALUE);
+            copyExtractorTrackRange(exA, muxer, muxA, 0L, Long.MAX_VALUE);
             muxer.stop();
         } finally {
-            if (muxer != null) {
-                try {
-                    muxer.release();
-                } catch (Exception ignored) {
-                }
-            }
-            try {
-                exV.release();
-            } catch (Exception ignored) {
-            }
-            try {
-                exA.release();
-            } catch (Exception ignored) {
-            }
-        }
-    }
-
-    private static void extractAudioTrackToM4a(File videoFile, File outM4a) throws IOException {
-        MediaExtractor ex = new MediaExtractor();
-        MediaMuxer muxer = null;
-        try {
-            ex.setDataSource(videoFile.getAbsolutePath());
-            int aIdx = findTrack(ex, "audio/");
-            if (aIdx < 0) throw new IOException("Aucune piste audio trouvée dans la vidéo");
-            ex.selectTrack(aIdx);
-
-            muxer = new MediaMuxer(outM4a.getAbsolutePath(), MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4);
-            int muxA = muxer.addTrack(ex.getTrackFormat(aIdx));
-            muxer.start();
-            copyExtractorTrack(ex, muxer, muxA);
-            muxer.stop();
-        } finally {
-            if (muxer != null) {
-                try {
-                    muxer.release();
-                } catch (Exception ignored) {
-                }
-            }
-            try {
-                ex.release();
-            } catch (Exception ignored) {
-            }
+            if (muxer != null) try { muxer.release(); } catch (Exception ignored) {}
+            try { exV.release(); } catch (Exception ignored) {}
+            try { exA.release(); } catch (Exception ignored) {}
         }
     }
 
@@ -816,31 +1143,6 @@ final class MediaDownloaderEngine {
             if (m != null && m.startsWith(prefix)) return i;
         }
         return -1;
-    }
-
-    private static void copyExtractorTrack(MediaExtractor ex, MediaMuxer muxer, int muxTrackIdx) {
-        ByteBuffer buf = ByteBuffer.allocateDirect(512 * 1024);
-        MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
-        while (true) {
-            buf.clear();
-            int sz = ex.readSampleData(buf, 0);
-            if (sz < 0) break;
-            info.offset = 0;
-            info.size = sz;
-            info.presentationTimeUs = ex.getSampleTime();
-            int sampleFlags = ex.getSampleFlags();
-            int codecFlags = 0;
-            if ((sampleFlags & MediaExtractor.SAMPLE_FLAG_SYNC) != 0) {
-                codecFlags |= MediaCodec.BUFFER_FLAG_KEY_FRAME;
-            }
-            if ((sampleFlags & MediaExtractor.SAMPLE_FLAG_PARTIAL_FRAME) != 0) {
-                codecFlags |= MediaCodec.BUFFER_FLAG_PARTIAL_FRAME;
-            }
-            info.flags = codecFlags;
-            buf.limit(sz);
-            muxer.writeSampleData(muxTrackIdx, buf, info);
-            ex.advance();
-        }
     }
 
     private static String pickBestForHeight(TreeMap<Integer, String> map, int maxH) {
@@ -859,6 +1161,31 @@ final class MediaDownloaderEngine {
         if (raw >= 680) return 720;
         if (raw >= 460) return 480;
         return 360;
+    }
+
+    private static long parseLongSafe(String s) {
+        try {
+            return (s == null || s.isEmpty()) ? 0L : Long.parseLong(s);
+        } catch (Exception e) {
+            return 0L;
+        }
+    }
+
+    private static long fetchContentLength(String urlStr, String ua) {
+        HttpURLConnection conn = null;
+        try {
+            conn = (HttpURLConnection) new URL(urlStr).openConnection();
+            conn.setRequestMethod("HEAD");
+            conn.setConnectTimeout(2500);
+            conn.setReadTimeout(2500);
+            conn.setRequestProperty("User-Agent", ua);
+            long len = conn.getContentLengthLong();
+            return len > 0 ? len : 0L;
+        } catch (Exception e) {
+            return 0L;
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
     }
 
     private static HttpURLConnection openUrl(String urlStr, String ua, boolean navHeaders) throws IOException {
@@ -998,7 +1325,7 @@ final class MediaDownloaderEngine {
 
     private static String formatSpeed(double bps) {
         if (bps <= 1024) return null;
-        return String.format(Locale.US, "%.2fMo/s", bps / (1024.0 * 1024.0));
+        return String.format(Locale.US, "%.2f Mo/s", bps / (1024.0 * 1024.0));
     }
 
     private static String formatEta(long rec, long tot, double bps) {

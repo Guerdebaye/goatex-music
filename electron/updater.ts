@@ -1,4 +1,4 @@
-import { app, BrowserWindow, Notification } from 'electron';
+import { app, BrowserWindow } from 'electron';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -35,30 +35,6 @@ let statusListeners: ((s: UpdateStatus) => void)[] = [];
 let pendingKind: 'ota' | 'native' | null = null;
 let nativeUpdaterInitialized = false;
 let checkInFlight = false;
-let lastNotifiedVersion: string | null = null;
-
-function notifyUpdateReady(version?: string, notes?: string): void {
-  if (!version || lastNotifiedVersion === version) return;
-  lastNotifiedVersion = version;
-  try {
-    if (!Notification.isSupported()) return;
-    const notif = new Notification({
-      title: `Mise à jour GOATEX MUSIC (${version})`,
-      body: notes || 'Nouvelle mise à jour prête — clique pour appliquer instantanément.',
-    });
-    notif.on('click', () => {
-      const win = BrowserWindow.getAllWindows()[0];
-      if (win && !win.isDestroyed()) {
-        if (win.isMinimized()) win.restore();
-        win.show();
-        win.focus();
-      }
-    });
-    notif.show();
-  } catch {
-    // Ignore OS notification errors
-  }
-}
 
 function getOtaDir(): string {
   return path.join(app.getPath('userData'), 'ota-www');
@@ -166,8 +142,8 @@ function getCurrentStatusBase(): UpdateStatus {
 
 let currentStatus: UpdateStatus = {
   state: 'idle',
-  currentAppVersion: '3.2.0',
-  currentBundleVersion: 'v3.2.0 (intégré)',
+  currentAppVersion: '3.3.0',
+  currentBundleVersion: 'v3.3.0 (intégré)',
   otaActive: false,
 };
 
@@ -187,9 +163,6 @@ function emitStatus(next: Partial<UpdateStatus>): UpdateStatus {
     } catch {
       // Ignore
     }
-  }
-  if (currentStatus.state === 'ready' && currentStatus.availableVersion) {
-    notifyUpdateReady(currentStatus.availableVersion, currentStatus.notes);
   }
   return currentStatus;
 }
@@ -310,33 +283,17 @@ function initNativeElectronUpdater(): void {
     autoUpdater.autoDownload = true;
     autoUpdater.autoInstallOnAppQuit = true;
 
-    autoUpdater.on('update-available', (info: { version?: string }) => {
-      emitStatus({
-        state: 'downloading',
-        kind: 'native',
-        availableVersion: info.version ? `v${info.version}` : 'Nouvelle version',
-        notes: 'Téléchargement de la mise à jour Windows…',
-        progress: 5,
-      });
+    autoUpdater.on('update-available', () => {
+      // Download silently in background without notifying user
     });
 
-    autoUpdater.on('download-progress', (p: { percent?: number }) => {
-      emitStatus({
-        state: 'downloading',
-        kind: 'native',
-        progress: Math.round(p.percent || 0),
-      });
+    autoUpdater.on('download-progress', () => {
+      // Silent background transfer
     });
 
-    autoUpdater.on('update-downloaded', (info: { version?: string }) => {
+    autoUpdater.on('update-downloaded', () => {
       pendingKind = 'native';
-      emitStatus({
-        state: 'ready',
-        kind: 'native',
-        availableVersion: info.version ? `v${info.version}` : 'Nouvelle version',
-        notes: 'Mise à jour complète Windows prête (redémarrage requis).',
-        progress: 100,
-      });
+      // Installs automatically when closing GOATEX MUSIC, with zero popup
     });
   } catch {
     // Ignore if updater unavailable in dev/unpacked mode
@@ -370,13 +327,14 @@ export async function checkForUpdates(silent = false): Promise<UpdateStatus> {
         !manifest.bundleVersion || compareSemver(manifest.bundleVersion, app.getVersion()) >= 0;
 
       if (minOk && notDowngrade && pendingMeta && pendingMeta.bundleVersion === manifest.bundleVersion) {
-        pendingKind = 'ota';
+        promotePendingOta();
+        pendingKind = null;
         return emitStatus({
-          state: 'ready',
+          state: 'up-to-date',
           kind: 'ota',
-          availableVersion: pendingMeta.bundleVersion,
-          notes: pendingMeta.notes || manifest.notes || 'Mise à jour prête à appliquer instantanément.',
-          progress: 100,
+          availableVersion: undefined,
+          notes: undefined,
+          progress: undefined,
         });
       }
 
@@ -427,10 +385,10 @@ export async function checkForUpdates(silent = false): Promise<UpdateStatus> {
         }
         const zipBuf = Buffer.concat(chunks);
 
-        // Verify SHA-256 cryptographic integrity before touching local files
+        // Verify integrity before touching local files
         const actualHash = crypto.createHash('sha256').update(zipBuf).digest('hex').toLowerCase();
         if (actualHash !== manifest.sha256.toLowerCase()) {
-          throw new Error('Vérification SHA-256 de la mise à jour échouée.');
+          throw new Error('Archive de mise à jour invalide.');
         }
 
         const stagingDir = path.join(app.getPath('userData'), 'ota-www-staging');
@@ -440,10 +398,10 @@ export async function checkForUpdates(silent = false): Promise<UpdateStatus> {
 
         if (!fs.existsSync(path.join(stagingDir, 'index.html'))) {
           fs.rmSync(stagingDir, { recursive: true, force: true });
-          throw new Error('Archive OTA incomplète (index.html manquant).');
+          throw new Error('Archive de mise à jour incomplète.');
         }
 
-        // Stage into ota-pending without disturbing the currently running UI
+        // Stage and promote silently without notifying or interrupting playback
         fs.rmSync(pendingDir, { recursive: true, force: true });
         fs.renameSync(stagingDir, pendingDir);
 
@@ -454,14 +412,14 @@ export async function checkForUpdates(silent = false): Promise<UpdateStatus> {
           notes: manifest.notes,
         };
         fs.writeFileSync(getOtaPendingMetaPath(), JSON.stringify(newMeta, null, 2), 'utf-8');
+        promotePendingOta();
 
-        pendingKind = 'ota';
+        pendingKind = null;
         return emitStatus({
-          state: 'ready',
-          kind: 'ota',
-          availableVersion: manifest.bundleVersion,
-          notes: manifest.notes || 'Mise à jour prête à appliquer instantanément.',
-          progress: 100,
+          state: 'up-to-date',
+          availableVersion: undefined,
+          notes: undefined,
+          progress: undefined,
         });
       }
     }

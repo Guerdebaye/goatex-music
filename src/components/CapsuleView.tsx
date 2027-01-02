@@ -7,7 +7,6 @@ import {
   Repeat,
   SkipBack,
   SkipForward,
-  Sparkles,
   X,
 } from 'lucide-react';
 import { audioEngine } from '../audio/AudioEngine';
@@ -36,8 +35,6 @@ export const CapsuleView: React.FC = () => {
   const triggerInstantCapture = useStudioStore((s) => s.triggerInstantCapture);
   const setInterfaceMode = useStudioStore((s) => s.setInterfaceMode);
   const seek = useStudioStore((s) => s.seek);
-  const updateStatus = useStudioStore((s) => s.updateStatus);
-  const applyUpdate = useStudioStore((s) => s.applyUpdate);
 
   const miniCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const track = useMemo(
@@ -127,17 +124,6 @@ export const CapsuleView: React.FC = () => {
         />
 
         <div className="flex items-center gap-1 app-no-drag shrink-0">
-          {updateStatus.state === 'ready' && (
-            <button
-              type="button"
-              onClick={() => void applyUpdate()}
-              title={`Mettre à jour (${updateStatus.availableVersion || 'nouvelle'})`}
-              className="cursor-pointer flex items-center gap-1 px-2 py-1 rounded-full text-[10px] font-semibold gx-btn-primary"
-            >
-              <Sparkles className="w-3 h-3" aria-hidden="true" />
-              <span>MàJ</span>
-            </button>
-          )}
           <button
             type="button"
             onClick={() => void setInterfaceMode('studio')}

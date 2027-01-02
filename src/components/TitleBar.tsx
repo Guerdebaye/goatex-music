@@ -10,7 +10,6 @@ import {
   PictureInPicture2,
   Search,
   Settings,
-  Sparkles,
   Sun,
   X,
 } from 'lucide-react';
@@ -31,8 +30,6 @@ export const TitleBar: React.FC = () => {
   const triggerInstantCapture = useStudioStore((s) => s.triggerInstantCapture);
   const searchQuery = useStudioStore((s) => s.searchQuery);
   const setSearchQuery = useStudioStore((s) => s.setSearchQuery);
-  const updateStatus = useStudioStore((s) => s.updateStatus);
-  const applyUpdate = useStudioStore((s) => s.applyUpdate);
 
   const canBack = navIndex > 0;
   const canForward = navIndex < navHistory.length - 1;
@@ -118,19 +115,8 @@ export const TitleBar: React.FC = () => {
         </div>
       </div>
 
-      {/* Right: Mobile Quick Icons + Update Pill + Capture + Theme + Desktop Window Controls */}
+      {/* Right: Mobile Quick Icons + Capture + Theme + Desktop Window Controls */}
       <div className="flex items-center gap-1.5 app-no-drag">
-        {updateStatus.state === 'ready' && (
-          <button
-            type="button"
-            onClick={() => void applyUpdate()}
-            title={`Mettre à jour vers ${updateStatus.availableVersion || 'la nouvelle version'}`}
-            className="cursor-pointer flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-semibold gx-btn-primary animate-pulse"
-          >
-            <Sparkles className="w-3 h-3" aria-hidden="true" />
-            <span className="hidden sm:inline">MàJ prête</span>
-          </button>
-        )}
         <button
           type="button"
           onClick={() => navigate('search')}

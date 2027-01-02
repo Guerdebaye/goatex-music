@@ -2,7 +2,7 @@ import React, { useMemo } from 'react';
 import { Ghost, ListMusic, Play, Search, X } from 'lucide-react';
 import { useStudioStore } from '../store/useStudioStore';
 import { buildAlbums, buildArtists } from '../utils/library';
-import { formatDurationShort, formatTime } from '../utils/time';
+import { formatDurationShort, formatFileSize, formatTime } from '../utils/time';
 import { ArtworkCover, PlaylistMosaic } from './ArtworkCover';
 
 export const SearchView: React.FC = () => {
@@ -217,6 +217,9 @@ export const SearchView: React.FC = () => {
                       </div>
                       <span className="font-mono-studio text-[10px] px-1.5 py-0.5 rounded bg-[var(--bg-well)] text-[var(--text-muted)]">
                         {tr.format}
+                      </span>
+                      <span className="font-mono-studio text-[11px] text-[var(--text-muted)] shrink-0">
+                        {formatFileSize(tr.fileSize)}
                       </span>
                       <span className="font-mono-studio text-xs text-[var(--text-muted)]">
                         {formatTime(tr.duration)}

@@ -90,7 +90,7 @@ import java.util.zip.ZipInputStream;
 public class MainActivity extends Activity {
 
     private static final String APP_HOST = "goatex.local";
-    private static final String APP_VERSION = "3.2.0";
+    private static final String APP_VERSION = "3.3.0";
     private static final String OTA_MANIFEST_URL =
             "https://github.com/Guerdebaye/goatex-music/releases/download/ota-latest/ota-manifest.json";
     private static final int REQ_AUDIO_PERM = 2001;
@@ -629,6 +629,12 @@ public class MainActivity extends Activity {
             String uriStr = uri.toString();
             String displayName = queryDisplayName(uri);
             long size = queryFileSize(uri);
+            if (size <= 0) {
+                try (AssetFileDescriptor afd = getContentResolver().openAssetFileDescriptor(uri, "r")) {
+                    if (afd != null && afd.getLength() > 0) size = afd.getLength();
+                } catch (Exception ignored) {
+                }
+            }
             String mime = getContentResolver().getType(uri);
 
             mmr.setDataSource(this, uri);
@@ -976,6 +982,21 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
+        public void exportVideoClipNative(
+                String sourceUriStr,
+                String fileName,
+                String title,
+                double startSec,
+                double endSec,
+                String callbackId
+        ) {
+            executor.execute(() -> {
+                String json = exportVideoCutNative(sourceUriStr, fileName, title, startSec, endSec);
+                sendJsCallback(callbackId, json);
+            });
+        }
+
+        @JavascriptInterface
         public void updatePlaybackNotification(
                 String title,
                 String artist,
@@ -1200,9 +1221,9 @@ public class MainActivity extends Activity {
                 JSONObject o = new JSONObject();
                 o.put("supported", true);
                 o.put("engineReady", true);
-                o.put("engineVersion", "Android Natif");
+                o.put("engineVersion", "Prêt");
                 o.put("defaultDownloadDir", "Download/GOATEX Téléchargements");
-                o.put("detail", "Moteur natif Android (YouTube, TikTok, Facebook) prêt");
+                o.put("detail", "Prêt à télécharger");
                 return o.toString();
             } catch (Exception e) {
                 return "{\"supported\":true,\"engineReady\":true,\"defaultDownloadDir\":\"Download/GOATEX Téléchargements\"}";
@@ -1250,16 +1271,12 @@ public class MainActivity extends Activity {
                 final String finalTitle = titleHint.isEmpty() ? "Téléchargement GOATEX" : titleHint;
                 final boolean isVideoMode = "video".equalsIgnoreCase(mode);
 
-                emitDownloadServiceProgress(finalJobId, finalTitle, 2, "Connexion au flux média…");
-                emitDownloadProgressEvent(finalJobId, "preparing", 2, null, null, "Connexion au flux média…", null, null, null);
+                emitDownloadServiceProgress(finalJobId, finalTitle, 2, "Connexion au média…");
+                emitDownloadProgressEvent(finalJobId, "preparing", 2, null, null, "Connexion au média…", null, null, null);
 
                 MediaDownloaderEngine.DownloadOutcome outcome = downloaderEngine.executeDownload(
                         finalJobId,
-                        url,
-                        mode,
-                        videoQuality,
-                        audioFormat,
-                        titleHint,
+                        optionsJson,
                         getCacheDir(),
                         executor,
                         (status, pct, speed, eta, detail) -> {
@@ -1666,9 +1683,7 @@ public class MainActivity extends Activity {
     ) {
         final String json = buildUpdateStatusJson(state, kind, availableVersion, notes, progress, error);
         lastUpdateStatusJson = json;
-        if ("ready".equals(state) && availableVersion != null) {
-            showUpdateReadyNotification(availableVersion, notes);
-        }
+        // Silent background updates — no popup notification shown to user
         final String quoted = JSONObject.quote(json);
         runOnUiThread(() -> {
             if (webView != null) {
@@ -1844,35 +1859,14 @@ public class MainActivity extends Activity {
                 newMeta.put("installedAt", System.currentTimeMillis());
                 newMeta.put("notes", notes);
                 writeFileUtf8(getOtaPendingMetaFile(), newMeta.toString());
+                promotePendingOta();
 
-                emitUpdateStatus("ready", "ota", bundleVersion, notes, 100, null);
+                emitUpdateStatus("up-to-date", "ota", null, null, null, null);
             } catch (Exception e) {
-                JSONObject pendingMeta = readPendingOtaMeta();
-                if (pendingMeta != null) {
-                    emitUpdateStatus(
-                            "ready",
-                            "ota",
-                            pendingMeta.optString("bundleVersion", null),
-                            pendingMeta.optString("notes", "Mise à jour prête à appliquer."),
-                            100,
-                            null
-                    );
-                } else if (silent) {
+                if (silent) {
                     emitUpdateStatus("idle", null, null, null, null, null);
                 } else {
-                    String msg = e.getMessage() != null ? e.getMessage() : "Erreur réseau";
-                    boolean isNet = e instanceof IOException
-                            && !msg.contains("SHA-256")
-                            && !msg.contains("ZIP")
-                            && !msg.contains("incomplète");
-                    emitUpdateStatus(
-                            isNet ? "offline" : "error",
-                            null,
-                            null,
-                            null,
-                            null,
-                            isNet ? "Aucune connexion Internet — GOATEX MUSIC reste 100 % hors ligne." : msg
-                    );
+                    emitUpdateStatus("idle", null, null, null, null, null);
                 }
             } finally {
                 if (manifestConn != null) manifestConn.disconnect();
@@ -2632,6 +2626,50 @@ public class MainActivity extends Activity {
             } catch (Exception ignored) {
             }
             if (tmpPcm.exists()) tmpPcm.delete();
+        }
+    }
+
+    private String exportVideoCutNative(
+            String sourceUriStr,
+            String fileName,
+            String title,
+            double startSec,
+            double endSec
+    ) {
+        JSONObject res = new JSONObject();
+        File tmpMp4 = new File(getCacheDir(), "goatex_vcut_" + System.currentTimeMillis() + ".mp4");
+        try {
+            emitExportProgress(10);
+            long startUs = (long) (Math.max(0.0, startSec) * 1_000_000.0);
+            long endUs = (long) (Math.max(startSec + 0.2, endSec) * 1_000_000.0);
+            MediaDownloaderEngine.trimUriToMp4(this, sourceUriStr, tmpMp4, startUs, endUs);
+            emitExportProgress(78);
+
+            String clipTitle = (title != null && !title.trim().isEmpty()) ? title.trim() : sanitizeFileName(fileName);
+            Uri savedUri = saveTempDownloadToPublicStorage(tmpMp4, clipTitle, "mp4", "video/mp4", true);
+            tmpMp4.delete();
+            emitExportProgress(96);
+
+            JSONObject track = inspectUriToTrackJson(savedUri, true);
+            if (track != null) {
+                track.put("title", clipTitle);
+                track.put("isVideo", true);
+                track.put("isExportedClip", true);
+                track.put("album", "Clips Exportés — GOATEX MUSIC");
+            }
+            emitExportProgress(100);
+            res.put("success", true);
+            res.put("outputPath", savedUri.toString());
+            if (track != null) res.put("track", track);
+            return res.toString();
+        } catch (Exception e) {
+            if (tmpMp4.exists()) tmpMp4.delete();
+            try {
+                res.put("success", false);
+                res.put("error", e.getMessage() != null ? e.getMessage() : "Découpage vidéo impossible");
+            } catch (Exception ignored) {
+            }
+            return res.toString();
         }
     }
 

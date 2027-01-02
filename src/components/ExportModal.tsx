@@ -4,7 +4,7 @@ import { CheckCircle2, FolderOpen, Loader2, Play, Scissors, X } from 'lucide-rea
 import { getPlatform, isAndroidApp } from '../platform/bridge';
 import { useStudioStore } from '../store/useStudioStore';
 import type { ExportAudioOptions, Track } from '../types/audio';
-import { formatDurationShort, formatTime } from '../utils/time';
+import { clamp, formatDurationShort, formatFileSize, formatTime, parseTimecode } from '../utils/time';
 
 export const ExportModal: React.FC = () => {
   const open = useStudioStore((s) => s.exportModalOpen);
@@ -28,6 +28,10 @@ export const ExportModal: React.FC = () => {
 
   const android = isAndroidApp();
   const [fileName, setFileName] = useState('');
+  const [cutStart, setCutStart] = useState(0);
+  const [cutEnd, setCutEnd] = useState(30);
+  const [cutStartText, setCutStartText] = useState('0:00');
+  const [cutEndText, setCutEndText] = useState('0:30');
   const [format, setFormat] = useState<ExportAudioOptions['format']>(android ? 'wav' : 'mp3');
   const [fadeInSec, setFadeInSec] = useState(0);
   const [fadeOutSec, setFadeOutSec] = useState(0);
@@ -40,10 +44,20 @@ export const ExportModal: React.FC = () => {
 
   useEffect(() => {
     if (!open || !track) return;
+    const maxDur = track.duration > 0 ? track.duration : 30;
+    const hasLoop = loop.end > loop.start + 0.2;
+    const initialStart = hasLoop ? clamp(loop.start, 0, Math.max(0, maxDur - 0.5)) : 0;
+    const initialEnd = hasLoop
+      ? clamp(loop.end, initialStart + 0.5, maxDur)
+      : maxDur;
+    setCutStart(initialStart);
+    setCutEnd(initialEnd);
+    setCutStartText(formatTime(initialStart));
+    setCutEndText(formatTime(initialEnd));
     setFileName(
-      `${track.title} [${formatTime(loop.start).replace(':', '-')} a ${formatTime(loop.end).replace(':', '-')}]`
+      `${track.title} [${formatTime(initialStart).replace(':', '-')} a ${formatTime(initialEnd).replace(':', '-')}]`
     );
-    if (android) setFormat('wav');
+    setFormat(track.isVideo ? 'mp4' : android ? 'wav' : 'mp3');
     setBakeSpeed(Math.abs(speed - 1.0) > 0.01);
     setExporting(false);
     setProgress(0);
@@ -57,7 +71,36 @@ export const ExportModal: React.FC = () => {
     return getPlatform().onExportProgress((pct) => setProgress(pct));
   }, [open]);
 
-  const clipDuration = Math.max(0.1, loop.end - loop.start);
+  const clipDuration = Math.max(0.1, cutEnd - cutStart);
+
+  const updateCutRange = (nextS: number, nextE: number) => {
+    if (!track) return;
+    const maxDur = track.duration > 0 ? track.duration : 36000;
+    const safeS = clamp(nextS, 0, Math.max(0, maxDur - 0.5));
+    const safeE = clamp(nextE, safeS + 0.5, maxDur);
+    setCutStart(safeS);
+    setCutEnd(safeE);
+    setCutStartText(formatTime(safeS));
+    setCutEndText(formatTime(safeE));
+  };
+
+  const commitStartText = () => {
+    const p = parseTimecode(cutStartText);
+    if (p === null) {
+      setCutStartText(formatTime(cutStart));
+      return;
+    }
+    updateCutRange(p, Math.max(p + 0.5, cutEnd));
+  };
+
+  const commitEndText = () => {
+    const p = parseTimecode(cutEndText);
+    if (p === null) {
+      setCutEndText(formatTime(cutEnd));
+      return;
+    }
+    updateCutRange(cutStart, Math.max(cutStart + 0.5, p));
+  };
 
   const handleExport = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -69,12 +112,12 @@ export const ExportModal: React.FC = () => {
     const res = await getPlatform().exportAudioClip({
       sourcePath: track.filePath,
       outputDir: clipsExportDir,
-      fileName: fileName.trim() || `${track.title}-clip`,
+      fileName: fileName.trim() || `${track.title}-extrait`,
       format,
-      start: loop.start,
-      end: loop.end,
-      fadeInSec,
-      fadeOutSec,
+      start: cutStart,
+      end: cutEnd,
+      fadeInSec: format === 'mp4' ? 0 : fadeInSec,
+      fadeOutSec: format === 'mp4' ? 0 : fadeOutSec,
       bakeSpeed,
       speed,
       preservesPitch,
@@ -88,14 +131,32 @@ export const ExportModal: React.FC = () => {
         setDoneTrack(res.track);
       }
       addToast({
-        title: 'Extrait découpé et sauvegardé',
+        title: format === 'mp4' ? 'Extrait vidéo sauvegardé' : 'Extrait découpé et sauvegardé',
         detail: `${fileName}.${format} ajouté à tes Clips.`,
         tone: 'success',
       });
     } else {
-      setErrorMsg(res.error || 'Erreur lors de l’exportation audio.');
+      setErrorMsg(res.error || 'Impossible de découper cet extrait.');
     }
   };
+
+  const formatChoices: { id: ExportAudioOptions['format']; label: string; sub: string }[] = android
+    ? [
+        ...(track?.isVideo
+          ? [{ id: 'mp4' as const, label: 'Vidéo MP4', sub: 'Image + Son' }]
+          : []),
+        { id: 'wav' as const, label: 'Audio WAV', sub: 'Qualité maximale' },
+      ]
+    : [
+        ...(track?.isVideo
+          ? [{ id: 'mp4' as const, label: 'MP4', sub: 'Vidéo' }]
+          : []),
+        { id: 'mp3' as const, label: 'MP3', sub: 'Standard' },
+        { id: 'wav' as const, label: 'WAV', sub: 'Optimal' },
+        { id: 'flac' as const, label: 'FLAC', sub: 'Fidèle' },
+        { id: 'ogg' as const, label: 'OGG', sub: 'Souple' },
+        { id: 'm4a' as const, label: 'M4A', sub: 'Léger' },
+      ];
 
   return (
     <AnimatePresence>
@@ -124,7 +185,7 @@ export const ExportModal: React.FC = () => {
                   id="export-modal-title"
                   className="font-display font-bold text-sm text-[var(--text-primary)]"
                 >
-                  Couper &amp; Exporter l’Extrait Audio
+                  {track.isVideo ? 'Couper & Enregistrer un Extrait Vidéo / Audio' : 'Couper & Enregistrer un Extrait'}
                 </h2>
               </div>
               <button
@@ -138,23 +199,66 @@ export const ExportModal: React.FC = () => {
             </div>
 
             <form onSubmit={handleExport} className="p-5 space-y-4">
-              <div className="gx-well rounded-2xl p-3.5 flex items-center justify-between">
-                <div>
-                  <div className="text-[10px] font-mono-studio uppercase text-[var(--text-muted)]">
-                    Segment sélectionné
+              <div className="gx-well rounded-2xl p-3.5 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <div className="text-[10px] font-mono-studio uppercase text-[var(--text-muted)]">
+                      Passage choisi
+                    </div>
+                    <div className="font-mono-studio text-xs font-semibold text-[var(--accent)] mt-0.5">
+                      {formatTime(cutStart, true)} → {formatTime(cutEnd, true)} ({formatDurationShort(clipDuration)})
+                    </div>
                   </div>
-                  <div className="font-mono-studio text-xs font-semibold text-[var(--accent)] mt-0.5">
-                    {formatTime(loop.start, true)} → {formatTime(loop.end, true)} ({formatDurationShort(clipDuration)})
+                  <button
+                    type="button"
+                    onClick={() => seek(cutStart)}
+                    className="cursor-pointer gx-btn flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium"
+                  >
+                    <Play className="w-3 h-3 text-[var(--accent)]" fill="currentColor" aria-hidden="true" />
+                    <span>Écouter début</span>
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2.5">
+                  <div>
+                    <label htmlFor="clip-cut-start" className="block text-[10px] font-mono-studio uppercase text-[var(--text-muted)] mb-1">
+                      Début
+                    </label>
+                    <input
+                      id="clip-cut-start"
+                      type="text"
+                      value={cutStartText}
+                      onChange={(e) => setCutStartText(e.target.value)}
+                      onBlur={commitStartText}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          commitStartText();
+                        }
+                      }}
+                      className="w-full px-3 py-1.5 rounded-xl font-mono-studio text-xs bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="clip-cut-end" className="block text-[10px] font-mono-studio uppercase text-[var(--text-muted)] mb-1">
+                      Fin
+                    </label>
+                    <input
+                      id="clip-cut-end"
+                      type="text"
+                      value={cutEndText}
+                      onChange={(e) => setCutEndText(e.target.value)}
+                      onBlur={commitEndText}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          commitEndText();
+                        }
+                      }}
+                      className="w-full px-3 py-1.5 rounded-xl font-mono-studio text-xs bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+                    />
                   </div>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => seek(loop.start)}
-                  className="cursor-pointer gx-btn flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium"
-                >
-                  <Play className="w-3 h-3 text-[var(--accent)]" fill="currentColor" aria-hidden="true" />
-                  <span>Écouter A</span>
-                </button>
               </div>
 
               <div className="space-y-1.5">
@@ -172,19 +276,13 @@ export const ExportModal: React.FC = () => {
 
               <div className="space-y-1.5">
                 <span className="block text-xs font-medium text-[var(--text-secondary)]">
-                  {android ? 'Format (WAV Lossless hors ligne sur Android)' : 'Format'}
+                  Format d’enregistrement
                 </span>
-                <div className={android ? 'grid grid-cols-1 gap-1.5' : 'grid grid-cols-5 gap-1.5'}>
-                  {(android
-                    ? [{ id: 'wav' as const, label: 'WAV Lossless', sub: '16-bit PCM Studio • Music/GOATEX Clips' }]
-                    : [
-                        { id: 'mp3' as const, label: 'MP3', sub: '320k' },
-                        { id: 'wav' as const, label: 'WAV', sub: 'Lossless' },
-                        { id: 'flac' as const, label: 'FLAC', sub: 'Lossless' },
-                        { id: 'ogg' as const, label: 'OGG', sub: 'Vorbis' },
-                        { id: 'm4a' as const, label: 'M4A', sub: 'AAC' },
-                      ]
-                  ).map((f) => (
+                <div
+                  className="grid gap-1.5"
+                  style={{ gridTemplateColumns: `repeat(${formatChoices.length}, minmax(0, 1fr))` }}
+                >
+                  {formatChoices.map((f) => (
                     <button
                       key={f.id}
                       type="button"
@@ -204,46 +302,48 @@ export const ExportModal: React.FC = () => {
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
-                <div className="space-y-1">
-                  <div className="flex justify-between text-xs">
-                    <span className="text-[var(--text-secondary)]">Fondu entrée</span>
-                    <span className="font-mono-studio text-[var(--accent)]">{fadeInSec.toFixed(1)}s</span>
+              {format !== 'mp4' && (
+                <div className="grid grid-cols-2 gap-3">
+                  <div className="space-y-1">
+                    <div className="flex justify-between text-xs">
+                      <span className="text-[var(--text-secondary)]">Fondu entrée</span>
+                      <span className="font-mono-studio text-[var(--accent)]">{fadeInSec.toFixed(1)}s</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={4}
+                      step={0.1}
+                      value={fadeInSec}
+                      onChange={(e) => setFadeInSec(Number(e.target.value))}
+                      className="gx-slider w-full"
+                    />
                   </div>
-                  <input
-                    type="range"
-                    min={0}
-                    max={4}
-                    step={0.1}
-                    value={fadeInSec}
-                    onChange={(e) => setFadeInSec(Number(e.target.value))}
-                    className="gx-slider w-full"
-                  />
-                </div>
-                <div className="space-y-1">
-                  <div className="flex justify-between text-xs">
-                    <span className="text-[var(--text-secondary)]">Fondu sortie</span>
-                    <span className="font-mono-studio text-[var(--accent)]">{fadeOutSec.toFixed(1)}s</span>
+                  <div className="space-y-1">
+                    <div className="flex justify-between text-xs">
+                      <span className="text-[var(--text-secondary)]">Fondu sortie</span>
+                      <span className="font-mono-studio text-[var(--accent)]">{fadeOutSec.toFixed(1)}s</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={4}
+                      step={0.1}
+                      value={fadeOutSec}
+                      onChange={(e) => setFadeOutSec(Number(e.target.value))}
+                      className="gx-slider w-full"
+                    />
                   </div>
-                  <input
-                    type="range"
-                    min={0}
-                    max={4}
-                    step={0.1}
-                    value={fadeOutSec}
-                    onChange={(e) => setFadeOutSec(Number(e.target.value))}
-                    className="gx-slider w-full"
-                  />
                 </div>
-              </div>
+              )}
 
               <label className="flex items-center justify-between p-3 rounded-2xl gx-well cursor-pointer">
                 <div>
                   <div className="text-xs font-medium text-[var(--text-primary)]">
-                    Graver la vitesse actuelle ({speed.toFixed(2)}x) dans l’export
+                    Appliquer la vitesse actuelle ({speed.toFixed(2)}x) au fichier
                   </div>
                   <div className="text-[10px] text-[var(--text-muted)]">
-                    {preservesPitch ? 'Voix naturelle conservée' : 'Vitesse + pitch liés'}
+                    {preservesPitch ? 'Voix naturelle conservée' : 'Vitesse et hauteur liées'}
                   </div>
                 </div>
                 <input
@@ -280,7 +380,7 @@ export const ExportModal: React.FC = () => {
                   <div className="flex items-center justify-between text-xs">
                     <span className="flex items-center gap-1.5 text-[var(--accent)]">
                       <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
-                      Découpage FFmpeg hors ligne…
+                      Découpage en cours…
                     </span>
                     <span className="font-mono-studio text-[var(--accent)]">{progress}%</span>
                   </div>
@@ -303,7 +403,10 @@ export const ExportModal: React.FC = () => {
                 <div className="p-3 rounded-2xl bg-[var(--emerald)]/12 border border-[var(--emerald)]/35 flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2 text-xs font-medium text-[var(--emerald)]">
                     <CheckCircle2 className="w-4 h-4 shrink-0" aria-hidden="true" />
-                    <span>Clip sauvegardé dans tes Clips !</span>
+                    <span>
+                      Extrait sauvegardé
+                      {doneTrack?.fileSize ? ` (${formatFileSize(doneTrack.fileSize)})` : ''} !
+                    </span>
                   </div>
                   <div className="flex items-center gap-1.5">
                     {doneTrack && (

@@ -928,29 +928,55 @@ async function exportAudioClip(options: ExportAudioOptions): Promise<ExportAudio
       rawDuration.toFixed(3),
       '-i',
       options.sourcePath,
-      '-vn',
     ];
 
-    if (filters.length > 0) {
-      args.push('-af', filters.join(','));
-    }
+    if (options.format === 'mp4') {
+      if (Math.abs(options.speed - 1.0) > 0.005 && options.bakeSpeed) {
+        const spd = Math.max(0.25, Math.min(3.0, options.speed));
+        args.push('-vf', `setpts=PTS/${spd.toFixed(4)}`);
+      }
+      if (filters.length > 0) {
+        args.push('-af', filters.join(','));
+      }
+      args.push(
+        '-c:v',
+        'libx264',
+        '-preset',
+        'veryfast',
+        '-crf',
+        '21',
+        '-pix_fmt',
+        'yuv420p',
+        '-c:a',
+        'aac',
+        '-b:a',
+        '192k',
+        '-movflags',
+        '+faststart'
+      );
+    } else {
+      args.push('-vn');
+      if (filters.length > 0) {
+        args.push('-af', filters.join(','));
+      }
 
-    switch (options.format) {
-      case 'mp3':
-        args.push('-c:a', 'libmp3lame', '-b:a', '320k');
-        break;
-      case 'wav':
-        args.push('-c:a', 'pcm_s16le');
-        break;
-      case 'flac':
-        args.push('-c:a', 'flac', '-compression_level', '5');
-        break;
-      case 'ogg':
-        args.push('-c:a', 'libvorbis', '-q:a', '7');
-        break;
-      case 'm4a':
-        args.push('-c:a', 'aac', '-b:a', '256k');
-        break;
+      switch (options.format) {
+        case 'mp3':
+          args.push('-c:a', 'libmp3lame', '-b:a', '320k');
+          break;
+        case 'wav':
+          args.push('-c:a', 'pcm_s16le');
+          break;
+        case 'flac':
+          args.push('-c:a', 'flac', '-compression_level', '5');
+          break;
+        case 'ogg':
+          args.push('-c:a', 'libvorbis', '-q:a', '7');
+          break;
+        case 'm4a':
+          args.push('-c:a', 'aac', '-b:a', '256k');
+          break;
+      }
     }
 
     args.push(outputPath);

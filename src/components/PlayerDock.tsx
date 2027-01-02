@@ -483,7 +483,7 @@ export const PlayerDock: React.FC = () => {
           <button
             type="button"
             onClick={() => setStageOpen(true, 'lyrics')}
-            title="Paroles (tags & fichiers .lrc)"
+            title="Paroles du morceau"
             aria-label="Afficher les paroles"
             className="cursor-pointer p-2 rounded-xl text-[var(--text-secondary)] hover:text-[var(--accent)] hover:bg-[var(--bg-surface-hover)] transition-colors"
           >
